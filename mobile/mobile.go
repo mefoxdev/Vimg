@@ -3,7 +3,7 @@
 // ebitenmobile requires an exported function in the bound package and the game
 // to be registered from init. The host app calls SetFilesDir before the
 // Ebitengine view starts, with a folder inside its storage; the file dialogs
-// start there. SetOpenPath may name a file to open at the start.
+// start there. SetFilePicker installs the system file picker (Open, Save As).
 package mobile
 
 import (
@@ -69,7 +69,7 @@ func SetKeyboardInset(px int) { softkb.Default.SetInset(px) }
 
 // Export bridge. On Android the exported PNG is published to the shared
 // gallery (Pictures/Vimg) by the host app; the app folder with the .vimg files
-// is not reachable from file managers.
+// is not reachable from file managers. (.vimg documents use the file picker below.)
 
 // Exporter is implemented by the host app. ExportPNG stores the PNG and returns
 // the place to show to the user ("Pictures/Vimg/sprite.png"); "permission:" if
@@ -91,6 +91,38 @@ func SetExporter(e Exporter) {
 // ExportPermission reports the user's answer to the storage permission the
 // host requested for an export (Android 7-9). A grant repeats the export.
 func ExportPermission(granted bool) { game.ExportPermission(granted) }
+
+// FilePicker is implemented by the host app: Open and Save As go through the
+// system file picker (Storage Access Framework). The PickOpen, PickRead and
+// PickCreate calls only start a request; the answer is reported later, from
+// any thread, with PickerResult. Write replaces a document's contents and
+// returns "" or "error:<message>". CanRead tells whether the app still has
+// access to a document.
+type FilePicker interface {
+	PickOpen(requestID int, maxBytes int)
+	PickRead(requestID int, uri string, maxBytes int)
+	PickCreate(requestID int, name string)
+	Write(uri string, data []byte) string
+	CanRead(uri string) bool
+}
+
+// SetFilePicker installs the host's file picker (before the view starts).
+func SetFilePicker(p FilePicker) {
+	if p == nil {
+		game.SetFilePicker(nil)
+		return
+	}
+	game.SetFilePicker(p)
+}
+
+// PickerResult reports the answer to a picker request. Open and read: the
+// document's uri, display name and contents. Create: uri and name, no data.
+// A user who cancelled gives an empty uri and an empty errMsg; a failure
+// gives errMsg (a message starting with "unavailable: " means that the access
+// to a recent document is gone).
+func PickerResult(requestID int, uri, name string, data []byte, errMsg string) {
+	game.PickerResult(requestID, uri, name, data, errMsg)
+}
 
 // Dummy forces the package to be linked; ebitenmobile needs an exported function.
 func Dummy() {}

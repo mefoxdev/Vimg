@@ -78,6 +78,8 @@ type vimgPrefs struct {
 	Layout string `json:"layout,omitempty"`
 	// Recent lists the files used last, newest first.
 	Recent []string `json:"recent,omitempty"`
+	// RecentDocs lists documents of the system picker (Android), newest first.
+	RecentDocs []recentDoc `json:"recent_docs,omitempty"`
 }
 
 type vimgGesture int
@@ -105,6 +107,8 @@ type vimgDrag struct {
 // vimgState is the state of the Vimg panel: one open document at a time.
 type vimgState struct {
 	path    string // open document file; "" for an image not saved yet
+	uri     string // source document of the system picker (no local path); "" if none
+	uriName string // its display name
 	title   string // name shown while path is empty
 	suggest string // file name offered by Save As (an imported PNG)
 	ed      *editor.Editor

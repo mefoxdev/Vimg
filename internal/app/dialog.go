@@ -55,6 +55,10 @@ func (s *App) askOpen() {
 	if s.dlg != nil {
 		return
 	}
+	if p := s.filePicker(); p != nil {
+		s.pickOpenDoc(p)
+		return
+	}
 	s.dlg = &dialog{kind: dlgOpen}
 	s.dlg.setDir(s.startDir())
 }
@@ -62,6 +66,10 @@ func (s *App) askOpen() {
 // askSaveAs opens the Save As dialog; after runs once the image is saved.
 func (s *App) askSaveAs(after func()) {
 	if s.dlg != nil || !s.vimg.open() {
+		return
+	}
+	if p := s.filePicker(); p != nil {
+		s.pickCreateDoc(p, after)
 		return
 	}
 	d := &dialog{kind: dlgSaveAs, after: after}

@@ -69,9 +69,11 @@ Install with `adb install -r`. Images go to
 
 ### Where files are (Android)
 
-- `.vimg` documents: `/sdcard/Android/data/com.mefoxdev.vimg/files/`. Since Android 11 file
-  managers cannot open `Android/data`; use `adb pull`/`adb push` or open a `.vimg` from another
-  app (VIEW intent; it is copied into the app cache and Save As asks where to put it).
+- `.vimg` documents: anywhere on the phone. Open and Save As use the system file picker
+  (Storage Access Framework, see below), so the app folder
+  `/sdcard/Android/data/com.mefoxdev.vimg/files/` (not reachable by file managers since Android 11)
+  is no longer the only place. A `.vimg` can also be opened from another app (VIEW intent; it is
+  copied into the app cache and Save As asks where to put it).
 - Exported PNG (Export PNG, frame 0 or the sheet): the shared gallery, `Pictures/Vimg/<name>.png`,
   visible in the Gallery/Photos app and in file managers. Repeated exports of the same image in
   one session replace that file; a name taken by another file gets a suffix.
@@ -82,6 +84,27 @@ Install with `adb install -r`. Images go to
   Pictures folder and scans it; the manifest has `WRITE_EXTERNAL_STORAGE` with
   `maxSdkVersion="28"`, requested at run time on the first export. The editor repeats the export
   after a grant (`mobile.ExportPermission(true)`) and shows "No storage permission" after a refusal.
+
+### Open and save through the system picker (Android)
+
+- Go: `app.FilePicker` / `mobile.FilePicker` (`PickOpen`, `PickRead`, `PickCreate` start a request
+  and return at once; `Write(uri, data)` and `CanRead(uri)` are synchronous), installed with
+  `mobile.SetFilePicker`. The answer comes from the host through
+  `mobile.PickerResult(requestID, uri, name, data, error)` (empty uri and error = cancelled); the
+  app queues it under a mutex and `Update` applies it, so the game thread never waits.
+- Java: `DocumentPicker` runs `ACTION_OPEN_DOCUMENT` (`*/*` with `EXTRA_MIME_TYPES` png, octet-stream,
+  json) and `ACTION_CREATE_DOCUMENT` (default name `<name>.vimg`), takes a persistable permission,
+  reads the file on a worker thread (size limit given by the editor) and reports it from
+  `MainActivity.onActivityResult`.
+- With a picker installed, Open (start page, Menu) and Save As use it instead of the built-in
+  browser (desktop keeps the browser). Names other than `.vimg`/`.png` are refused with a message.
+  Data still goes through `vide-formats` (`vimg.Unmarshal/Marshal`, size limits).
+- A document from the picker has no local path: the image's source is its URI. Save writes back to
+  that URI (`openOutputStream(uri, "wt")`); if that fails (read-only provider) Save As starts. A
+  picked PNG is imported; Save asks for a `.vimg` name. The Save / Discard / Cancel question and
+  the modified mark work as before.
+- Recent files keep `uri` + name (`recent_docs` in the settings). An entry is dropped when the app
+  no longer holds a persisted permission for it (`CanRead`) or the read reports "unavailable".
 
 ### On-screen keyboard
 
@@ -105,6 +128,7 @@ Text fields (names, hex, sizes) work with the Android keyboard through a bridge:
 Ebitengine 2.10 also has its own `exp/textinput` virtual keyboard support; this project
 uses the bridge above so that the field logic stays in one place.
 
-Verified: Go tests (`go test ./...`), the APK builds and contains all four ABIs and the
-Java classes. Not verified: running the APK (no device or emulator was available), so the
-keyboard behaviour on real IMEs (Gboard, Samsung, hardware-less tablets) is untested.
+Verified: Go tests (`go test ./...`, the picker with a fake `FilePicker`), the APK builds (the Java
+compiles with Gradle) and contains all four ABIs and the Java classes. Not verified: running the
+APK (no device or emulator was available), so the system picker, persisted permissions, writing
+back to a provider, and the keyboard behaviour on real IMEs (Gboard, Samsung, hardware-less tablets) is untested.

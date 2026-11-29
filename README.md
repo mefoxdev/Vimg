@@ -5,7 +5,8 @@ animations, sprite sheets, exact pixels: no smoothing, no interpolation. Files
 are `.vimg` (the format of the ViDe2D runtime), PNG can be imported and
 exported. SVG is not supported and not planned.
 
-Desktop (mouse and keyboard) and Android (touch), with three layouts that
+Desktop (mouse and keyboard) and Android (touch; Open and Save As use the
+system file picker, so `.vimg` and PNG files can be anywhere on the phone), with three layouts that
 follow the window size: horizontal, vertical and combined. Details are in
 [docs/vimg.md](docs/vimg.md).
 

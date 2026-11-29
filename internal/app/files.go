@@ -102,16 +102,15 @@ func (s *App) vimgAnswer(choice rune) {
 	v.pending = nil
 	switch choice {
 	case 's':
-		if v.path == "" {
-			// an untitled image needs a name first; the switch follows the Save As
-			s.askSaveAs(func() {
-				s.vimg.force = true
-				p.run()
-				s.vimg.force = false
-			})
-			return
+		saved, asking := s.saveDoc(func() {
+			s.vimg.force = true
+			p.run()
+			s.vimg.force = false
+		})
+		if asking {
+			return // an untitled image needs a name first; the switch follows the Save As
 		}
-		if !s.saveVimg() {
+		if !saved {
 			s.Logf("Not %s: the open image could not be saved.", p.what)
 			return
 		}
@@ -127,6 +126,8 @@ func (s *App) vimgAnswer(choice rune) {
 // name is what the title shows for the open image.
 func (v *vimgState) name() string {
 	switch {
+	case v.uri != "":
+		return v.uriName
 	case v.path != "":
 		return filepath.Base(v.path)
 	case v.title != "":
@@ -230,11 +231,8 @@ func (s *App) saveVimg() bool {
 		return false
 	}
 	v.finishStroke() // what is on the canvas is what gets saved
-	if v.path == "" {
-		s.askSaveAs(nil)
-		return false
-	}
-	return s.saveTo(v.path)
+	saved, _ := s.saveDoc(nil)
+	return saved
 }
 
 // saveTo writes the document to file and makes it the image's file.
@@ -256,7 +254,7 @@ func (s *App) saveTo(file string) bool {
 	if abs, err := filepath.Abs(file); err == nil {
 		file = abs
 	}
-	v.path, v.suggest = file, ""
+	v.path, v.suggest, v.uri, v.uriName = file, "", "", ""
 	s.dir = filepath.Dir(file)
 	v.ed.Hist.MarkSaved()
 	s.noteRecent(file)
@@ -273,7 +271,7 @@ func (s *App) exportVimgPNG() bool {
 	}
 	v.finishStroke()
 	host := s.exporter()
-	if v.path == "" && host == nil {
+	if v.path == "" && v.uri == "" && host == nil {
 		s.Logf("Save the image first: the PNG is written next to the .vimg file.")
 		return false
 	}

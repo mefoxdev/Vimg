@@ -33,6 +33,7 @@ public class MainActivity extends Activity {
     private boolean keyboardWanted;
     private boolean lastNumeric;
     private long lastSeq = -1;
+    private DocumentPicker picker;
 
     /** Follows the Go side: shows the keyboard while a text field has the focus, hides it otherwise. */
     private final Runnable poll = new Runnable() {
@@ -56,6 +57,9 @@ public class MainActivity extends Activity {
         Mobile.setFilesDir(dir.getAbsolutePath());
         // Exported PNG files go to the gallery (Pictures/Vimg), not to the app folder.
         Mobile.setExporter(new PngExporter(this));
+        // Open and Save As use the system file picker (any place on the phone).
+        picker = new DocumentPicker(this);
+        Mobile.setFilePicker(picker);
         imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
         view = new EbitenView(this);
         keys = new SoftKeyboardView(this);
@@ -112,6 +116,12 @@ public class MainActivity extends Activity {
             return;
         }
         Mobile.openFile(out.getAbsolutePath());
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        picker.onResult(requestCode, resultCode, data);
     }
 
     @Override

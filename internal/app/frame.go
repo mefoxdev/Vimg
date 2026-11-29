@@ -151,7 +151,7 @@ func (s *App) drawBar(r image.Rectangle) {
 	if btn("Undo", 48, v.ed.Hist.CanUndo()) {
 		s.vimgUndo()
 	}
-	if btn("Save", 52, v.dirty() || v.path == "") {
+	if btn("Save", 52, v.dirty() || (v.path == "" && v.uri == "")) {
 		s.saveVimg()
 	}
 	if r.Dx() < compactBar {

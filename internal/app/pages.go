@@ -3,7 +3,6 @@ package app
 import (
 	"image"
 	"os"
-	"path/filepath"
 
 	"github.com/mefoxdev/vimg/internal/ui"
 )
@@ -133,7 +132,7 @@ func (s *App) drawStartPage(win image.Rectangle) {
 	y += h + pad
 	s.recentAge++
 	if s.recent == nil || s.recentAge > 60 {
-		s.recent, s.recentAge = append([]string{}, s.recentFiles()...), 0
+		s.recent, s.recentAge = s.recentItems(), 0
 	}
 	u.Text(image.Rect(body.Min.X+pad, y, body.Max.X-pad, y+ui.LineHeight), "Recent files", u.Theme.TextDim)
 	y += ui.LineHeight + 4
@@ -148,8 +147,8 @@ func (s *App) drawStartPage(win image.Rectangle) {
 		if r.Max.Y > list.Max.Y {
 			break
 		}
-		if u.Button(r, u.FitText(filepath.Base(f), float64(r.Dx()-16)), s.dlg == nil) {
-			s.openFile(f)
+		if u.Button(r, u.FitText(f.label, float64(r.Dx()-16)), s.dlg == nil) {
+			s.openRecent(f)
 			return
 		}
 	}

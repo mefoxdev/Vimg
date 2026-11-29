@@ -48,6 +48,10 @@ type App struct {
 	host       Exporter
 	permResult int  // 1 granted, -1 denied: the host's answer to a permission request
 	exportWait bool // an export waits for the storage permission
+	picker     FilePicker
+	pickQueue  []pickResult // answers of the host, applied by Update
+	pickSeq    int
+	pickWait   *pickWait // the request the host is working on
 
 	dir  string // folder the dialogs start in
 	w, h int    // logical window size
@@ -63,7 +67,7 @@ type App struct {
 
 	dlg *dialog
 
-	recent    []string // recent files shown on the touch start page
+	recent    []recentItem // recent files shown on the touch start page
 	recentAge int
 	quit      bool
 
@@ -158,6 +162,7 @@ func (s *App) Update() error {
 		return ebiten.Termination
 	}
 	s.pollExportPermission()
+	s.pollPicker()
 	s.frame()
 	s.liftForKeyboard(u.PublishKeyboard())
 	if s.vimg.open() {

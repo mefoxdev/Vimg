@@ -19,7 +19,7 @@ A `.png` or `.vimg` opened from another app (VIEW intent) is copied into the
 cache and opened; Save As then asks where to put the `.vimg`.
 
 Export: PNG files are published to the gallery, `Pictures/Vimg/` (MediaStore; Android 7-9 asks for the
-storage permission at the first export). The `.vimg` folder is not visible to file managers on Android 11+.
+storage permission at the first export). Open and Save As use the system file picker, so `.vimg` files can live anywhere on the phone (the app folder itself is not visible to file managers on Android 11+).
 See docs/BUILD.md, Where files are.
 
 Keyboard: `MainActivity` shows the Android keyboard while a Vimg text field has the
