@@ -35,9 +35,10 @@ undo and redo, F9 cycle the layout, P E F I L R O S W M H Z tools.
     docs/              vimg.md (editor and format), BUILD.md
 
 The `.vimg` model and codec are not here: they live in
-[vide-formats](../vide-formats) (`github.com/mefoxdev/vide-formats/vimg`), shared with
-the runtime and ViDE Studio. `go.mod` points at a sibling checkout through
-`replace github.com/mefoxdev/vide-formats => ../vide-formats`.
+[vide-formats](https://github.com/mefoxdev/vide-formats) (`github.com/mefoxdev/vide-formats/vimg`, LGPL-3.0),
+shared with the runtime and ViDE Studio. `go.mod` requires the published v0.1.0; to develop
+against a local checkout use `go work` or
+`go mod edit -replace github.com/mefoxdev/vide-formats=../vide-formats` (do not commit it).
 
 ## Build
 

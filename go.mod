@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/hajimehoshi/ebiten/v2 v2.10.0
-	github.com/mefoxdev/vide-formats v0.0.0
+	github.com/mefoxdev/vide-formats v0.1.0
 	golang.org/x/image v0.48.0
 )
 
@@ -18,5 +18,3 @@ require (
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 )
-
-replace github.com/mefoxdev/vide-formats => ../vide-formats

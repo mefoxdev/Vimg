@@ -4,7 +4,7 @@ Vimg lives next to the shared formats module and expects this layout:
 
     projects/
       Vimg/            this repository
-      vide-formats/    github.com/mefoxdev/vide-formats (go.mod: replace => ../vide-formats)
+      vide-formats/    github.com/mefoxdev/vide-formats (optional local checkout; go.mod requires v0.1.0)
 
 Go 1.26 or newer. Run everything from the repository root.
 
