@@ -1,0 +1,341 @@
+// Package app is the Vimg application: the Ebitengine game that draws the
+// editor, reads mouse, keyboard and touch input and owns the open document.
+package app
+
+import (
+	"fmt"
+	"image"
+	"io/fs"
+	"log"
+	"path/filepath"
+	"time"
+
+	"github.com/hajimehoshi/ebiten/v2"
+	"github.com/hajimehoshi/ebiten/v2/inpututil"
+
+	"github.com/mefoxdev/vide-formats/vimg"
+	"github.com/mefoxdev/vimg/internal/input"
+	"github.com/mefoxdev/vimg/internal/layout"
+	"github.com/mefoxdev/vimg/internal/ui"
+)
+
+// Options configure a new App.
+type Options struct {
+	// Path is a .vimg or .png file to open at the start; may be empty.
+	Path string
+	// Dir is the folder the file dialogs start in (on Android the app's own
+	// folder); empty means the current folder.
+	Dir string
+	// Layout forces a layout; the zero value picks it by the window size.
+	Layout layout.Pref
+	// Touch starts with the sizes made for fingers (always on mobile).
+	Touch bool
+	// PrefsFile is the settings file; empty means no settings are read or saved.
+	PrefsFile string
+}
+
+// App is the whole editor. It implements ebiten.Game.
+type App struct {
+	ui        *ui.Context
+	vimg      vimgState
+	vimgPrefs vimgPrefs
+	vimgOut   map[string]string // .vimg -> PNG its Export PNG wrote this session
+	prefsFile string
+
+	dir  string // folder the dialogs start in
+	w, h int    // logical window size
+	pref layout.Pref
+	lay  layout.Layout
+
+	touchMode bool
+	touch     input.Tracker
+	tout      input.Output
+	pinchBase int
+	pinchOK   bool
+
+	dlg  *dialog
+	quit bool
+
+	lastTitle string
+	verbose   bool // log messages to stderr (the real app, not tests)
+
+	msg      string
+	msgUntil time.Time
+	history  []string
+}
+
+// New creates the app. It does not need a window, so tests build it directly.
+func New(o Options) *App {
+	s := &App{dir: o.Dir, pref: o.Layout, prefsFile: o.PrefsFile, touchMode: o.Touch}
+	if s.dir == "" {
+		s.dir = "."
+	}
+	s.vimgPrefs = loadVimgPrefs(o.PrefsFile)
+	if p, ok := layout.ParsePref(s.vimgPrefs.Layout); ok && s.pref == layout.Auto {
+		s.pref = p
+	}
+	s.vimg = vimgState{newW: "32", newH: "32", animFormFor: -2, zoom: 8}
+	setMetrics(s.touchMode)
+	if o.Path != "" {
+		s.openFile(o.Path)
+	}
+	return s
+}
+
+// Attach creates the UI context; it needs the graphics library to be ready.
+func (s *App) Attach() *App {
+	s.ui = ui.New()
+	s.verbose = true
+	return s
+}
+
+// Logf shows a message in the status area and keeps it in the history.
+func (s *App) Logf(format string, args ...any) {
+	s.msg = fmt.Sprintf(format, args...)
+	s.msgUntil = time.Now().Add(6 * time.Second)
+	if len(s.history) >= 100 {
+		s.history = s.history[1:]
+	}
+	s.history = append(s.history, s.msg)
+	if s.verbose {
+		log.Println(s.msg)
+	}
+}
+
+// Layout implements ebiten.Game. The window gets whole logical pixels: on a
+// high-density screen several device pixels make one logical pixel, so pixel
+// art stays sharp.
+func (s *App) Layout(outW, outH int) (int, int) {
+	s.w, s.h = outW, outH
+	return outW, outH
+}
+
+// LayoutF implements ebiten.LayoutFer: it sizes the screen in device pixels
+// divided by a whole number, so the canvas is never scaled by a fraction.
+func (s *App) LayoutF(outW, outH float64) (float64, float64) {
+	scale := 1.0
+	if s.ui != nil {
+		scale = ebiten.Monitor().DeviceScaleFactor()
+	}
+	k := UIScale(scale)
+	w, h := int(outW*scale)/k, int(outH*scale)/k
+	s.w, s.h = w, h
+	return float64(w), float64(h)
+}
+
+// UIScale is the whole number of device pixels per logical pixel for a
+// display of the given density: 1 on ordinary screens, 2 at 2x and so on. A
+// fractional density rounds to the nearest whole number, at least 1.
+func UIScale(density float64) int {
+	return max(int(density+0.5), 1)
+}
+
+// Draw replays the UI built in Update.
+func (s *App) Draw(dst *ebiten.Image) { s.ui.Render(dst) }
+
+// Update builds the UI for this frame and handles interaction.
+func (s *App) Update() error {
+	u := s.ui
+	u.Begin()
+	s.pollTouch()
+	s.pollDropped()
+	if ebiten.IsWindowBeingClosed() {
+		s.requestClose()
+	}
+	if s.quit {
+		return ebiten.Termination
+	}
+	s.frame()
+	if s.vimg.open() {
+		if t := s.title(); t != s.lastTitle {
+			s.lastTitle = t
+			ebiten.SetWindowTitle(t)
+		}
+	}
+	return nil
+}
+
+func (s *App) title() string {
+	t := s.vimg.name()
+	if s.vimg.dirty() {
+		t += " *"
+	}
+	return t + " - Vimg"
+}
+
+// requestClose ends the program, asking first if the image has unsaved changes.
+func (s *App) requestClose() {
+	if !s.vimg.open() {
+		s.quit = true
+		return
+	}
+	if s.vimgGuard("closing", func() { s.quit = true }) {
+		return
+	}
+}
+
+// ---- touch ----
+
+// pollTouch feeds the touches to the tracker and, while a finger is down,
+// makes the pointer follow it.
+func (s *App) pollTouch() {
+	ids := ebiten.AppendTouchIDs(nil)
+	ts := make([]input.Touch, 0, len(ids))
+	for _, id := range ids {
+		x, y := ebiten.TouchPosition(id)
+		ts = append(ts, input.Touch{ID: int(id), Pos: image.Pt(x, y)})
+	}
+	s.handleTouches(ts)
+}
+
+// handleTouches is pollTouch without the hardware, for tests.
+func (s *App) handleTouches(ts []input.Touch) {
+	if len(ts) > 0 && !s.touchMode {
+		s.touchMode = true
+		setMetrics(true)
+	}
+	canvas := func(p image.Point) bool { return s.dlg == nil && s.vimg.open() && p.In(s.lay.Canvas) }
+	o := s.touch.Update(ts, canvas)
+	s.tout = o
+	if !o.Active && !o.Multi && len(ts) == 0 {
+		return
+	}
+	v := &s.vimg
+	if o.Multi {
+		if o.Cancel && v.open() {
+			v.cancelDrag()
+		}
+		if o.Start {
+			s.pinchOK = s.dlg == nil && v.open() && o.Center.In(s.lay.Canvas)
+			s.pinchBase = v.zoom
+		}
+		if s.pinchOK && v.open() {
+			v.panX += o.Pan.X
+			v.panY += o.Pan.Y
+			if z := input.ZoomFor(s.pinchBase, o.Scale(), 1, vimgMaxZoom); z != v.zoom {
+				v.zoomAt(z, o.Center, s.lay.Canvas)
+			}
+		}
+	}
+	p := ui.Pointer{X: o.Pos.X, Y: o.Pos.Y, Down: o.Down, Pressed: o.Pressed, Released: o.Released,
+		ScrollX: o.Scroll.X, ScrollY: o.Scroll.Y}
+	if o.Multi {
+		p.X, p.Y = o.Center.X, o.Center.Y
+	}
+	s.ui.SetPointer(p)
+}
+
+// ---- dropped files ----
+
+// pollDropped opens files dropped on the window (desktop). The window system
+// gives only the contents, not the path, so a dropped file becomes an image
+// that has no file yet: Save asks where to put it.
+func (s *App) pollDropped() {
+	root := ebiten.DroppedFiles()
+	if root == nil {
+		return
+	}
+	entries, err := fs.ReadDir(root, ".")
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		data, err := fs.ReadFile(root, e.Name())
+		if err != nil {
+			s.Logf("Cannot read the dropped file %s: %v", e.Name(), err)
+			continue
+		}
+		s.openData(e.Name(), data)
+		break // one image at a time
+	}
+}
+
+// openData opens the contents of a dropped file.
+func (s *App) openData(name string, data []byte) {
+	var d *vimg.Doc
+	var err error
+	switch {
+	case isVimgFile(name):
+		d, err = vimg.Unmarshal(data)
+	case isPNGFile(name):
+		d, err = docFromPNG(data)
+	default:
+		err = fmt.Errorf("only %s and .png files can be opened", vimg.Ext)
+	}
+	if err != nil {
+		s.Logf("Cannot open %s: %v", name, err)
+		return
+	}
+	title := name
+	if isPNGFile(name) {
+		title = name[:len(name)-len(filepath.Ext(name))] + vimg.Ext
+	}
+	s.vimgGuard("opening "+name, func() {
+		old := s.vimg
+		s.vimg = newVimgState("", title, d, &old)
+		s.vimg.focus = true
+		s.vimg.suggest = filepath.Join(s.dir, title)
+		s.Logf("Opened %s (Save asks where to put it)", name)
+	})
+}
+
+// ---- keys ----
+
+// globalKeys handles the shortcuts that work in every state.
+func (s *App) globalKeys() {
+	u := s.ui
+	if u.Focused() || s.dlg != nil {
+		return
+	}
+	ctrl := ebiten.IsKeyPressed(ebiten.KeyControl)
+	shift := ebiten.IsKeyPressed(ebiten.KeyShift)
+	alt := ebiten.IsKeyPressed(ebiten.KeyAlt)
+	just := inpututil.IsKeyJustPressed
+	open := s.vimg.open()
+	switch {
+	case ctrl && !alt && just(ebiten.KeyO):
+		s.askOpen()
+	case ctrl && !alt && just(ebiten.KeyN):
+		s.askNew()
+	case ctrl && !alt && shift && just(ebiten.KeyS) && open:
+		s.askSaveAs(nil)
+	case ctrl && !alt && just(ebiten.KeyS) && open:
+		s.saveVimg()
+	case ctrl && !alt && just(ebiten.KeyE) && open:
+		s.exportVimgPNG()
+	case just(ebiten.KeyF9):
+		s.cycleLayout()
+	}
+}
+
+// cycleLayout moves to the next layout preference and remembers it.
+func (s *App) cycleLayout() {
+	s.pref = s.pref.Next()
+	s.vimgPrefs.Layout = s.pref.String()
+	s.saveVimgPrefs()
+	s.Logf("Layout: %s", s.pref)
+}
+
+// SetDir sets the folder the file dialogs start in.
+func (s *App) SetDir(dir string) {
+	if dir == "" {
+		return
+	}
+	s.dir = dir
+	if s.prefsFile == "" {
+		// no user config folder on some systems (Android): keep the settings
+		// next to the images, in a hidden file the dialogs do not list
+		s.prefsFile = filepath.Join(dir, ".vimg-settings.json")
+		s.vimgPrefs = loadVimgPrefs(s.prefsFile)
+		if p, ok := layout.ParsePref(s.vimgPrefs.Layout); ok && s.pref == layout.Auto {
+			s.pref = p
+		}
+	}
+}
+
+// OpenFile opens a .vimg or .png file (asking first if the open image has
+// unsaved changes). It reports whether it was opened at once.
+func (s *App) OpenFile(file string) bool { return s.openFile(file) }

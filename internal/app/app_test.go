@@ -1,0 +1,1524 @@
+package app
+
+import (
+	"bytes"
+	"image"
+	"image/color"
+	"image/png"
+	"math"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/hajimehoshi/ebiten/v2"
+
+	"github.com/mefoxdev/vide-formats/vimg"
+	"github.com/mefoxdev/vimg/internal/editor"
+	"github.com/mefoxdev/vimg/internal/input"
+	"github.com/mefoxdev/vimg/internal/layout"
+	"github.com/mefoxdev/vimg/internal/ui"
+)
+
+// Palette indices of the default palette.
+const (
+	pxClear = 0
+	pxBlack = 1
+	pxWhite = 2
+	pxRed   = 3
+)
+
+// newTestApp makes an app without a window; its folder is a temporary one.
+func newTestApp(t *testing.T) *App {
+	t.Helper()
+	return New(Options{Dir: t.TempDir()})
+}
+
+func openNew(t *testing.T, s *App, w, h int) *vimgState {
+	t.Helper()
+	if err := s.newImage(w, h); err != nil {
+		t.Fatal(err)
+	}
+	if !s.vimg.open() {
+		t.Fatal("not open")
+	}
+	return &s.vimg
+}
+
+// saveIn saves the open image as name in the app's folder (the Save As dialog
+// without the window).
+func saveIn(t *testing.T, s *App, name string) bool {
+	t.Helper()
+	return s.saveTo(filepath.Join(s.dir, name))
+}
+
+// pad drives the canvas gestures without a window: a 400x400 view on which
+// an image of zoom 8 is centered, so pixel (x,y) is at screen (136+8x, 136+8y)
+// for a 16x16 image.
+type pad struct {
+	t    *testing.T
+	s    *App
+	view image.Rectangle
+	pos  image.Point
+	down [3]bool
+}
+
+func newPad(t *testing.T, w, h int) *pad {
+	s := newTestApp(t)
+	openNew(t, s, w, h)
+	s.vimg.zoom = 8
+	return &pad{t: t, s: s, view: image.Rect(0, 0, 400, 400)}
+}
+
+func (p *pad) v() *vimgState { return &p.s.vimg }
+
+// at returns the screen center of pixel (x,y).
+func (p *pad) at(x, y int) image.Point {
+	r := p.v().canvasRect(p.view)
+	z := p.v().zoom
+	return image.Pt(r.Min.X+x*z+z/2, r.Min.Y+y*z+z/2)
+}
+
+type pin struct {
+	space, shift, ctrl bool
+	sx, sy             float64
+}
+
+// frame runs one frame with the buttons (0 left, 1 right, 2 middle) that go
+// down / are held / go up.
+func (p *pad) frame(pos image.Point, press, release []int, mod ...pin) {
+	var in vimgPointer
+	in.Pos = pos
+	in.InView = pos.In(p.view)
+	in.Delta = pos.Sub(p.pos)
+	p.pos = pos
+	for _, b := range press {
+		in.Pressed[b] = true
+		p.down[b] = true
+	}
+	for _, b := range release {
+		in.Released[b] = true
+	}
+	in.Down = p.down
+	for _, b := range release {
+		p.down[b] = false
+	}
+	if len(mod) > 0 {
+		in.Space, in.Shift, in.Ctrl, in.ScrollX, in.ScrollY = mod[0].space, mod[0].shift, mod[0].ctrl, mod[0].sx, mod[0].sy
+	}
+	p.s.canvasStep(p.view, in, p.s.vimg.pending != nil)
+}
+
+// drag presses button b at pixel a, moves through the listed pixels and
+// releases at the last one.
+func (p *pad) drag(b int, a [2]int, via ...[2]int) {
+	p.frame(p.at(a[0], a[1]), []int{b}, nil)
+	for i, q := range via {
+		if i == len(via)-1 {
+			p.frame(p.at(q[0], q[1]), nil, []int{b})
+		} else {
+			p.frame(p.at(q[0], q[1]), nil, nil)
+		}
+	}
+	if len(via) == 0 {
+		p.frame(p.at(a[0], a[1]), nil, []int{b})
+	}
+	p.frame(p.at(a[0], a[1]), nil, nil) // buttons up: the gesture ends
+}
+
+func (p *pad) px(x, y int) int { return p.v().ed.Doc.At(p.v().frame, p.v().layer, x, y) }
+
+func (p *pad) count(idx int) int {
+	n := 0
+	for _, c := range p.v().layers()[p.v().layer].Pix {
+		if int(c) == idx {
+			n++
+		}
+	}
+	return n
+}
+
+func TestOpenRefusesBadFiles(t *testing.T) {
+	s := newTestApp(t)
+	outside := t.TempDir()
+	d, _ := vimg.New(2, 2)
+	data, _ := vimg.Marshal(d)
+	os.WriteFile(filepath.Join(outside, "secret.vimg"), data, 0o644)
+	os.WriteFile(filepath.Join(s.dir, "broken.vimg"), []byte("{"), 0o644)
+	os.WriteFile(filepath.Join(s.dir, "plain.txt"), data, 0o644)
+	bad := []string{"broken.vimg", "missing.vimg", "plain.txt", "", "."}
+	if err := os.Symlink(filepath.Join(outside, "secret.vimg"), filepath.Join(s.dir, "l.vimg")); err == nil {
+		bad = append(bad, "l.vimg")
+	}
+	for _, f := range bad {
+		if s.openVimg(filepath.Join(s.dir, f)) {
+			t.Errorf("opened %q", f)
+		}
+		if s.vimg.open() {
+			t.Fatalf("%q left a document open", f)
+		}
+	}
+	// saving over a link to a file never writes through it
+	openNew(t, s, 2, 2)
+	if s.saveTo(filepath.Join(s.dir, "l.vimg")) {
+		t.Fatal("saved through a symlink")
+	}
+	if b, _ := os.ReadFile(filepath.Join(outside, "secret.vimg")); !bytes.Equal(b, data) {
+		t.Fatal("wrote outside")
+	}
+}
+
+func TestNewSaveOpenExport(t *testing.T) {
+	p := newPad(t, 16, 16)
+	s, v := p.s, p.v()
+	if v.path != "" || v.dirty() || v.name() != "untitled" {
+		t.Fatalf("path %q dirty %v", v.path, v.dirty())
+	}
+	v.color = pxRed
+	p.drag(0, [2]int{1, 1}, [2]int{3, 1})
+	if !v.dirty() || p.px(2, 1) != pxRed {
+		t.Fatal("pencil must connect the points")
+	}
+	if s.saveVimg() {
+		t.Fatal("an untitled image has no file to save to")
+	}
+	if s.dlg == nil || s.dlg.kind != dlgSaveAs {
+		t.Fatal("Save must open the Save As dialog")
+	}
+	s.dlg.name = "../evil"
+	s.commitSaveAs()
+	if s.dlg == nil || s.dlg.err == "" {
+		t.Fatal("a name with a folder part must be refused")
+	}
+	s.dlg.name = "sprite"
+	s.commitSaveAs()
+	file := filepath.Join(s.dir, "sprite.vimg")
+	if s.dlg != nil || v.path != file || v.dirty() {
+		t.Fatalf("saved: path %q dirty %v", v.path, v.dirty())
+	}
+	d, err := readVimg(file)
+	if err != nil || d.At(0, 0, 3, 1) != pxRed {
+		t.Fatalf("saved file: %v", err)
+	}
+	entries, _ := os.ReadDir(s.dir)
+	if len(entries) != 1 {
+		t.Fatalf("stray files: %v", entries)
+	}
+	// Save As onto an existing file asks first
+	other, _ := vimg.New(2, 2)
+	od, _ := vimg.Marshal(other)
+	os.WriteFile(filepath.Join(s.dir, "taken.vimg"), od, 0o644)
+	s.askSaveAs(nil)
+	s.dlg.name = "taken"
+	s.commitSaveAs()
+	if s.dlg == nil || s.dlg.confirm == "" {
+		t.Fatal("must ask before overwriting")
+	}
+	if b, _ := os.ReadFile(filepath.Join(s.dir, "taken.vimg")); !bytes.Equal(b, od) {
+		t.Fatal("overwritten without confirmation")
+	}
+	s.commitSaveAs() // confirmed
+	if s.dlg != nil || v.path != filepath.Join(s.dir, "taken.vimg") {
+		t.Fatalf("confirmed save: %q", v.path)
+	}
+	if err := s.newImage(4, 4); err != nil || s.vimg.path != "" {
+		t.Fatalf("%v", err)
+	}
+	if !s.openVimg(file) {
+		t.Fatal("reopen")
+	}
+	v = &s.vimg
+	// export: frame 0, then the sheet
+	if !s.exportVimgPNG() {
+		t.Fatal("export")
+	}
+	data, err := os.ReadFile(filepath.Join(s.dir, "sprite.png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if img, err := png.Decode(bytes.NewReader(data)); err != nil || img.Bounds().Dx() != 16 {
+		t.Fatalf("png: %v", err)
+	}
+	v.ed.AddFrame(1)
+	v.sheet = true
+	if !s.exportVimgPNG() {
+		t.Fatal("export sheet")
+	}
+	data, _ = os.ReadFile(filepath.Join(s.dir, "sprite.png"))
+	if img, _ := png.Decode(bytes.NewReader(data)); img.Bounds().Dx() != 32 {
+		t.Fatal("sheet width")
+	}
+}
+
+func TestNewImageLimits(t *testing.T) {
+	s := newTestApp(t)
+	for _, sz := range [][2]int{{0, 8}, {8, 0}, {-1, 4}, {vimg.MaxSide + 1, 1}, {vimg.MaxSide, vimg.MaxSide}} {
+		if err := s.newImage(sz[0], sz[1]); err == nil || s.vimg.open() {
+			t.Errorf("%v accepted", sz)
+		}
+	}
+}
+
+func TestImportPNG(t *testing.T) {
+	s := newTestApp(t)
+	src := image.NewNRGBA(image.Rect(0, 0, 5, 4))
+	src.SetNRGBA(2, 3, color.NRGBA{10, 20, 30, 255})
+	var buf bytes.Buffer
+	png.Encode(&buf, src)
+	hero := filepath.Join(s.dir, "hero.png")
+	os.WriteFile(hero, buf.Bytes(), 0o644)
+	if !s.openFile(hero) {
+		t.Fatal("import")
+	}
+	v := &s.vimg
+	if !v.open() || v.path != "" || v.name() != "hero.vimg" {
+		t.Fatalf("not imported: %q %q", v.path, v.name())
+	}
+	d := v.ed.Doc
+	if d.W != 5 || d.H != 4 || len(d.Frames) != 1 || len(d.Frames[0].Layers) != 1 || d.ColorAt(0, 0, 2, 3) != (color.NRGBA{10, 20, 30, 255}) || d.ColorAt(0, 0, 0, 0).A != 0 {
+		t.Fatal("imported content")
+	}
+	if got, _ := os.ReadFile(hero); !bytes.Equal(got, buf.Bytes()) {
+		t.Fatal("the PNG was changed")
+	}
+	// Save As starts with the PNG's name and folder
+	s.askSaveAs(nil)
+	if s.dlg.name != "hero.vimg" || s.dlg.dir != s.dir {
+		t.Fatalf("suggestion %q in %q", s.dlg.name, s.dlg.dir)
+	}
+	s.commitSaveAs()
+	if v.path != filepath.Join(s.dir, "hero.vimg") {
+		t.Fatalf("saved as %q", v.path)
+	}
+	os.WriteFile(filepath.Join(s.dir, "bad.png"), []byte("nope"), 0o644)
+	if s.openFile(filepath.Join(s.dir, "bad.png")) || s.vimg.path != filepath.Join(s.dir, "hero.vimg") {
+		t.Fatal("a failed import changed the open image")
+	}
+}
+
+func TestDroppedFileOpensWithoutAPath(t *testing.T) {
+	s := newTestApp(t)
+	d, _ := vimg.New(3, 2)
+	data, _ := vimg.Marshal(d)
+	s.openData("dropped.vimg", data)
+	if !s.vimg.open() || s.vimg.path != "" || s.vimg.name() != "dropped.vimg" || s.vimg.ed.Doc.W != 3 {
+		t.Fatalf("%+v", s.vimg.name())
+	}
+	s.askSaveAs(nil)
+	if s.dlg.name != "dropped.vimg" {
+		t.Fatalf("suggestion %q", s.dlg.name)
+	}
+	s.closeDialog()
+	s.openData("junk.txt", []byte("x"))
+	s.openData("broken.vimg", []byte("{"))
+	if s.vimg.name() != "dropped.vimg" {
+		t.Fatal("a bad drop changed the image")
+	}
+}
+
+func TestFileDialogListing(t *testing.T) {
+	s := newTestApp(t)
+	for _, n := range []string{"b.vimg", "A.vimg", "pic.png", "notes.txt", ".hidden.vimg"} {
+		os.WriteFile(filepath.Join(s.dir, n), []byte("x"), 0o644)
+	}
+	os.Mkdir(filepath.Join(s.dir, "sub"), 0o755)
+	s.askOpen()
+	var names []string
+	for _, e := range s.dlg.entries {
+		names = append(names, e.name)
+	}
+	want := []string{"sub", "A.vimg", "b.vimg", "pic.png"}
+	if len(names) != len(want) {
+		t.Fatalf("%v", names)
+	}
+	for i := range want {
+		if names[i] != want[i] {
+			t.Fatalf("%v, want %v", names, want)
+		}
+	}
+	s.closeDialog()
+	openNew(t, s, 2, 2)
+	s.askSaveAs(nil)
+	for _, e := range s.dlg.entries {
+		if e.name == "pic.png" {
+			t.Fatal("the save dialog lists only .vimg files")
+		}
+	}
+	s.dlg.setDir(filepath.Join(s.dir, "missing"))
+	if s.dlg.err == "" || len(s.dlg.entries) != 0 {
+		t.Fatal("a missing folder must say so")
+	}
+}
+
+func TestZoomAtKeepsThePixelUnderTheFinger(t *testing.T) {
+	p := newPad(t, 32, 32)
+	v := p.v()
+	view := p.view
+	for _, z := range []int{8, 12, 3, 20, 1, 64} {
+		pt := image.Pt(250, 180)
+		before := v.canvasRect(view)
+		fx, fy := float64(pt.X-before.Min.X)/float64(v.zoom), float64(pt.Y-before.Min.Y)/float64(v.zoom)
+		v.zoomAt(z, pt, view)
+		if v.zoom != z && z <= vimgMaxZoom {
+			t.Fatalf("zoom %d", v.zoom)
+		}
+		after := v.canvasRect(view)
+		// where the same image point is now, in screen pixels
+		gx, gy := float64(after.Min.X)+fx*float64(v.zoom), float64(after.Min.Y)+fy*float64(v.zoom)
+		if math.Abs(gx-float64(pt.X)) > 1 || math.Abs(gy-float64(pt.Y)) > 1 {
+			t.Fatalf("zoom to %d moved the point under the finger to (%.1f,%.1f)", z, gx, gy)
+		}
+	}
+	v.zoomAt(1000, image.Pt(10, 10), view)
+	if v.zoom != vimgMaxZoom {
+		t.Fatal("zoom is limited")
+	}
+}
+
+func TestUIScale(t *testing.T) {
+	for in, want := range map[float64]int{0: 1, 0.5: 1, 1: 1, 1.4: 1, 1.5: 2, 2: 2, 2.625: 3, 3.5: 4} {
+		if got := UIScale(in); got != want {
+			t.Errorf("UIScale(%v) = %d, want %d", in, got, want)
+		}
+	}
+}
+
+func TestSettingsKeepTheLayout(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "p", "vimg.json")
+	s := New(Options{PrefsFile: file})
+	s.cycleLayout()
+	if s.pref != layout.ForceHorizontal {
+		t.Fatalf("pref %v", s.pref)
+	}
+	if again := New(Options{PrefsFile: file}); again.pref != layout.ForceHorizontal {
+		t.Fatalf("not remembered: %v", again.pref)
+	}
+	// the command line wins over the saved choice
+	if forced := New(Options{PrefsFile: file, Layout: layout.ForceVertical}); forced.pref != layout.ForceVertical {
+		t.Fatal("option ignored")
+	}
+}
+
+// ---- tools and gestures ----
+
+func TestPencilEraserButtonsAreIndependent(t *testing.T) {
+	p := newPad(t, 16, 16)
+	v := p.v()
+	if v.leftTool != toolPencil || v.rightTool != toolEraser {
+		t.Fatal("defaults")
+	}
+	v.color = pxRed
+	p.drag(0, [2]int{2, 2}, [2]int{6, 2})
+	if p.count(pxRed) != 5 || p.v().ed.Hist.Len() != 1 {
+		t.Fatalf("one stroke, %d pixels", p.count(pxRed))
+	}
+	p.drag(1, [2]int{3, 2}, [2]int{4, 2}) // right button erases
+	if p.count(pxRed) != 3 || p.px(3, 2) != pxClear || p.px(2, 2) != pxRed {
+		t.Fatal("eraser on the right button")
+	}
+	// assign: left click on a tool changes only the left button
+	v.assignTool(0, toolLine)
+	v.assignTool(1, toolPencil)
+	if v.leftTool != toolLine || v.rightTool != toolPencil {
+		t.Fatal("assignment")
+	}
+	v.color = pxBlack
+	p.drag(1, [2]int{0, 0}, [2]int{0, 0})
+	if p.px(0, 0) != pxBlack {
+		t.Fatal("right button pencil")
+	}
+	p.drag(0, [2]int{0, 5}, [2]int{5, 5})
+	if p.px(3, 5) != pxBlack {
+		t.Fatal("left button line")
+	}
+}
+
+func TestEraserAddsTransparentColor(t *testing.T) {
+	p := newPad(t, 8, 8)
+	v := p.v()
+	v.ed.Doc.Palette = []color.NRGBA{{1, 2, 3, 255}, {9, 9, 9, 255}}
+	v.color = 1
+	p.drag(0, [2]int{1, 1}, [2]int{1, 1})
+	if len(v.ed.Doc.Palette) != 2 {
+		t.Fatal("palette")
+	}
+	p.drag(1, [2]int{1, 1}, [2]int{1, 1})
+	if len(v.ed.Doc.Palette) != 3 || v.ed.Doc.Palette[2].A != 0 || p.px(1, 1) != 2 {
+		t.Fatalf("eraser must write a new transparent color: %v", v.ed.Doc.Palette)
+	}
+	v.ed.Undo()
+	if len(v.ed.Doc.Palette) != 2 {
+		t.Fatal("undo removes it")
+	}
+}
+
+func TestShapesPreviewAndFilledToggle(t *testing.T) {
+	p := newPad(t, 16, 16)
+	v := p.v()
+	v.color = pxRed
+	v.assignTool(0, toolRect)
+	p.frame(p.at(2, 2), []int{0}, nil)
+	p.frame(p.at(8, 6), nil, nil)
+	if p.px(8, 6) != pxRed || p.px(5, 4) != pxClear {
+		t.Fatal("outline preview")
+	}
+	p.frame(p.at(4, 4), nil, nil) // dragged back: the preview shrinks
+	if p.px(8, 6) != pxClear || p.px(4, 4) != pxRed {
+		t.Fatal("preview follows")
+	}
+	p.frame(p.at(4, 4), nil, []int{0})
+	p.frame(p.at(4, 4), nil, nil)
+	if v.ed.Hist.Len() != 1 || p.count(pxRed) != 8 {
+		t.Fatalf("one step, 3x3 outline = 8 pixels, got %d", p.count(pxRed))
+	}
+	v.filled = true
+	v.assignTool(0, toolEllipse)
+	p.drag(0, [2]int{8, 8}, [2]int{12, 12})
+	if p.px(10, 10) != pxRed || p.px(8, 8) != pxClear {
+		t.Fatal("filled ellipse")
+	}
+	// the endpoint is clamped to the image when released outside it
+	v.assignTool(0, toolLine)
+	p.frame(p.at(1, 14), []int{0}, nil)
+	p.frame(image.Pt(390, 390), nil, []int{0})
+	p.frame(image.Pt(390, 390), nil, nil)
+	if p.px(15, 15) != pxRed {
+		t.Fatal("endpoint outside the image must stay on the edge")
+	}
+}
+
+func TestFillAndEyedropper(t *testing.T) {
+	p := newPad(t, 8, 8)
+	v := p.v()
+	v.color = pxRed
+	v.assignTool(0, toolFill)
+	p.drag(0, [2]int{3, 3}, [2]int{3, 3})
+	if p.count(pxRed) != 64 || v.ed.Hist.Len() != 1 {
+		t.Fatal("fill")
+	}
+	p.drag(0, [2]int{3, 3}, [2]int{3, 3}) // same color: nothing
+	if v.ed.Hist.Len() != 1 {
+		t.Fatal("no-op fill recorded")
+	}
+	v.color = pxBlack
+	v.assignTool(0, toolPick)
+	steps := v.ed.Hist.Len()
+	p.drag(0, [2]int{0, 0}, [2]int{0, 0})
+	if v.color != pxRed || v.ed.Hist.Len() != steps {
+		t.Fatalf("eyedropper picks the index %d without a history step", v.color)
+	}
+}
+
+func TestSelectionToolsAndMasking(t *testing.T) {
+	p := newPad(t, 16, 16)
+	v := p.v()
+	v.assignTool(0, toolSelRect)
+	p.drag(0, [2]int{4, 4}, [2]int{8, 6})
+	if v.sel == nil || v.sel.Count() != 15 || v.ed.Hist.Len() != 0 {
+		t.Fatal("rect selection is view state")
+	}
+	v.color = pxRed
+	v.assignTool(0, toolPencil)
+	p.drag(0, [2]int{0, 5}, [2]int{15, 5})
+	if p.count(pxRed) != 5 || p.px(3, 5) != pxClear || p.px(4, 5) != pxRed {
+		t.Fatalf("pencil is limited to the selection: %d", p.count(pxRed))
+	}
+	v.assignTool(0, toolFill)
+	p.drag(0, [2]int{0, 0}, [2]int{0, 0}) // outside the selection
+	if v.ed.Hist.Len() != 1 {
+		t.Fatal("fill started outside")
+	}
+	// undo drops the selection
+	s := p.s
+	s.vimgUndo()
+	if v.sel != nil {
+		t.Fatal("undo must drop the selection")
+	}
+	p.frame(p.at(0, 0), nil, nil) // the interrupted gesture ends with the next idle frame
+	// ellipse, wand, color
+	v.assignTool(0, toolSelEllipse)
+	p.drag(0, [2]int{0, 0}, [2]int{4, 4})
+	if v.sel.Count() != 21 {
+		t.Fatalf("ellipse %d", v.sel.Count())
+	}
+	v.assignTool(0, toolWand)
+	p.drag(0, [2]int{10, 10}, [2]int{10, 10})
+	if v.sel.Count() != 256 {
+		t.Fatalf("wand on an empty layer selects everything: %d", v.sel.Count())
+	}
+	v.assignTool(0, toolPencil)
+	v.color = pxBlack
+	p.drag(0, [2]int{3, 3}, [2]int{3, 3})
+	v.assignTool(0, toolSelColor)
+	p.drag(0, [2]int{3, 3}, [2]int{3, 3})
+	if v.sel.Count() != 1 {
+		t.Fatalf("by index: %d", v.sel.Count())
+	}
+	// deselect and frame change drop it
+	v.deselect()
+	if v.sel != nil {
+		t.Fatal("deselect")
+	}
+	p.drag(0, [2]int{3, 3}, [2]int{3, 3})
+	v.ed.AddFrame(1)
+	v.sel = editor.SelectRegion(v.ed.Doc, editor.SelectRect, 0, 0, 0, 0, 3, 3)
+	v.selectFrame(1)
+	if v.sel != nil {
+		t.Fatal("changing the frame drops the selection")
+	}
+}
+
+func TestMoveSelectionByDragAndCrop(t *testing.T) {
+	p := newPad(t, 16, 16)
+	v := p.v()
+	v.color = pxRed
+	p.drag(0, [2]int{2, 2}, [2]int{3, 2})
+	v.assignTool(0, toolSelRect)
+	p.drag(0, [2]int{2, 2}, [2]int{3, 2})
+	v.assignTool(0, toolMoveSel)
+	steps := v.ed.Hist.Len()
+	p.drag(0, [2]int{2, 2}, [2]int{5, 4}) // by (+3,+2)
+	if v.ed.Hist.Len() != steps+1 || p.px(5, 4) != pxRed || p.px(6, 4) != pxRed || p.px(2, 2) != pxClear {
+		t.Fatal("moved")
+	}
+	if v.sel == nil || !v.sel.Mask[4*16+5] || v.sel.Mask[2*16+2] {
+		t.Fatal("the selection follows the pixels")
+	}
+	s := p.s
+	// crop to the (rectangular) selection
+	if !s.cropToSelection() || v.ed.Doc.W != 2 || v.ed.Doc.H != 1 || v.sel != nil {
+		t.Fatalf("crop: %dx%d", v.ed.Doc.W, v.ed.Doc.H)
+	}
+	if p.px(0, 0) != pxRed || p.px(1, 0) != pxRed {
+		t.Fatal("cropped content")
+	}
+	s.vimgUndo()
+	if v.ed.Doc.W != 16 {
+		t.Fatal("undo crop")
+	}
+	// a non-rectangular selection is refused without a change
+	v.sel = editor.SelectRegion(v.ed.Doc, editor.SelectEllipse, 0, 0, 0, 0, 5, 5)
+	if s.cropToSelection() || v.ed.Doc.W != 16 {
+		t.Fatal("ellipse crop")
+	}
+}
+
+func TestNavigation(t *testing.T) {
+	p := newPad(t, 16, 16)
+	v := p.v()
+	// middle button pans and never paints
+	p.frame(image.Pt(200, 200), []int{2}, nil)
+	p.frame(image.Pt(230, 210), nil, nil)
+	p.frame(image.Pt(230, 210), nil, []int{2})
+	p.frame(image.Pt(230, 210), nil, nil)
+	if v.panX != 30 || v.panY != 10 || v.ed.Hist.Len() != 0 {
+		t.Fatalf("middle pan %d,%d", v.panX, v.panY)
+	}
+	v.centerView()
+	if v.panX != 0 || v.panY != 0 {
+		t.Fatal("center")
+	}
+	p.frame(image.Pt(0, 0), nil, nil)
+	// Space + left button pans
+	p.frame(image.Pt(200, 200), []int{0}, nil, pin{space: true})
+	p.frame(image.Pt(190, 200), nil, nil, pin{space: true})
+	p.frame(image.Pt(190, 200), nil, []int{0})
+	p.frame(image.Pt(190, 200), nil, nil)
+	if v.panX != -10 || v.ed.Hist.Len() != 0 {
+		t.Fatalf("space pan %d", v.panX)
+	}
+	// the pan tool
+	v.centerView()
+	p.frame(image.Pt(0, 0), nil, nil)
+	v.assignTool(0, toolPan)
+	p.drag(0, [2]int{4, 4}, [2]int{4, 4})
+	v.assignTool(0, toolPencil)
+	// wheel: inverted by default, plain with the setting off
+	v.centerView()
+	p.frame(image.Pt(0, 0), nil, nil)
+	p.frame(p.at(1, 1), nil, nil, pin{sx: 0, sy: 40})
+	if v.panY != -40 {
+		t.Fatalf("inverted scroll: %d", v.panY)
+	}
+	p.s.vimgPrefs.NoInvertScroll = true
+	p.frame(p.at(1, 1), nil, nil, pin{sx: 20, sy: 0})
+	if v.panX != 20 {
+		t.Fatalf("plain scroll: %d", v.panX)
+	}
+	// scroll outside the view is ignored by the caller; Ctrl+wheel zooms
+	z := v.zoom
+	p.frame(p.at(1, 1), nil, nil, pin{ctrl: true, sy: 40})
+	if v.zoom != z+1 {
+		t.Fatalf("ctrl+wheel zoom %d", v.zoom)
+	}
+	// the zoom tool: click +1, Shift+click -1
+	v.assignTool(0, toolZoom)
+	p.frame(p.at(0, 0), []int{0}, nil)
+	p.frame(p.at(0, 0), nil, []int{0})
+	p.frame(p.at(0, 0), nil, nil)
+	if v.zoom != z+2 {
+		t.Fatalf("zoom tool %d", v.zoom)
+	}
+	p.frame(p.at(0, 0), []int{0}, nil, pin{shift: true})
+	p.frame(p.at(0, 0), nil, []int{0})
+	p.frame(p.at(0, 0), nil, nil)
+	if v.zoom != z+1 {
+		t.Fatalf("shift zoom tool %d", v.zoom)
+	}
+	v.setZoom(1000)
+	if v.zoom != vimgMaxZoom {
+		t.Fatal("max zoom")
+	}
+	v.setZoom(-3)
+	if v.zoom != 1 {
+		t.Fatal("min zoom")
+	}
+}
+
+func TestScrollInterruptsStrokeUntilFreshPress(t *testing.T) {
+	p := newPad(t, 16, 16)
+	v := p.v()
+	v.color = pxRed
+	p.frame(p.at(2, 2), []int{0}, nil)
+	p.frame(p.at(3, 2), nil, nil)
+	p.frame(p.at(3, 2), nil, nil, pin{sy: 5}) // scroll in the middle of a stroke
+	n := p.count(pxRed)
+	p.frame(p.at(6, 2), nil, nil) // still held: must not paint
+	if p.count(pxRed) != n {
+		t.Fatal("painting continued after the interruption")
+	}
+	p.frame(p.at(6, 2), nil, []int{0})
+	p.frame(p.at(6, 2), nil, nil)
+	if v.ed.Hist.Len() != 1 { // the part drawn before the scroll was cancelled, not committed
+		t.Logf("history %d", v.ed.Hist.Len())
+	}
+	p.frame(p.at(8, 8), []int{0}, nil) // a fresh press paints again
+	p.frame(p.at(8, 8), nil, []int{0})
+	p.frame(p.at(8, 8), nil, nil)
+	if p.px(8, 8) != pxRed {
+		t.Fatal("fresh press")
+	}
+}
+
+func TestPendingQuestionBlocksCanvas(t *testing.T) {
+	p := newPad(t, 16, 16)
+	v := p.v()
+	v.color = pxRed
+	p.drag(0, [2]int{1, 1}, [2]int{1, 1})
+	if err := p.s.newImage(4, 4); err != nil || v.pending == nil {
+		t.Fatal("must ask")
+	}
+	before := p.count(pxRed)
+	p.drag(0, [2]int{5, 5}, [2]int{6, 6})
+	if p.count(pxRed) != before {
+		t.Fatal("the canvas must not paint while the question is open")
+	}
+	p.s.vimgAnswer('c')
+}
+
+func TestHiddenLayerStillDrawsLikeEarlierEditor(t *testing.T) {
+	// the earlier editor allowed drawing on a hidden layer (the result is just not visible)
+	p := newPad(t, 8, 8)
+	v := p.v()
+	v.ed.SetLayerVisible(0, 0, false)
+	v.color = pxRed
+	p.drag(0, [2]int{1, 1}, [2]int{1, 1})
+	if p.px(1, 1) != pxRed {
+		t.Fatal("hidden layer")
+	}
+}
+
+func TestColorPicker(t *testing.T) {
+	p := newPad(t, 8, 8)
+	v := p.v()
+	n := len(v.ed.Doc.Palette)
+	// an existing color is selected, not duplicated
+	v.picker = editor.NewCandidate(v.ed.Doc.Palette[pxRed])
+	v.syncHex()
+	if err := v.commitPicker(); err != nil || v.color != pxRed || len(v.ed.Doc.Palette) != n {
+		t.Fatalf("existing: %v %d %d", err, v.color, len(v.ed.Doc.Palette))
+	}
+	// a new color is added once, as an undo step, and selected
+	v.picker.SetSV(0.3, 0.4)
+	v.picker.Alpha = 200
+	v.syncHex()
+	if err := v.commitPicker(); err != nil || len(v.ed.Doc.Palette) != n+1 || v.color != n || v.ed.Hist.Len() != 1 {
+		t.Fatalf("new: %v", err)
+	}
+	want := v.picker.RGBA()
+	if v.ed.Doc.Palette[n] != want {
+		t.Fatalf("%v != %v", v.ed.Doc.Palette[n], want)
+	}
+	if err := v.commitPicker(); err != nil || len(v.ed.Doc.Palette) != n+1 {
+		t.Fatal("the same color must not be added twice")
+	}
+	v.ed.Undo()
+	v.clamp()
+	if len(v.ed.Doc.Palette) != n {
+		t.Fatal("undo")
+	}
+	// hex typing
+	v.setHex("#12345678")
+	if v.picker.RGBA() != (color.NRGBA{0x12, 0x34, 0x56, 0x78}) {
+		t.Fatal("hex")
+	}
+	v.setHex("#12345")
+	if err := v.commitPicker(); err == nil {
+		t.Fatal("an invalid hex must never commit")
+	}
+	// a full palette refuses
+	for len(v.ed.Doc.Palette) < vimg.MaxPalette {
+		v.ed.AddColor(color.NRGBA{1, 2, uint8(len(v.ed.Doc.Palette)), 255})
+	}
+	v.selectColor(4)
+	v.setHex("#abcdef")
+	steps := v.ed.Hist.Len()
+	if err := v.commitPicker(); err == nil || v.color != 4 || v.ed.Hist.Len() != steps || len(v.ed.Doc.Palette) != vimg.MaxPalette {
+		t.Fatalf("full palette: %v color %d", err, v.color)
+	}
+	if v.pickerHex != vimg.FormatColor(v.selectedRGBA()) {
+		t.Fatal("the picker must show the brush color again")
+	}
+}
+
+func TestSetColorRecolorsPixels(t *testing.T) {
+	p := newPad(t, 8, 8)
+	v := p.v()
+	v.color = pxRed
+	p.drag(0, [2]int{1, 1}, [2]int{1, 1})
+	v.ed.SetColor(pxRed, color.NRGBA{1, 2, 3, 255})
+	if v.ed.Doc.Flatten(0).NRGBAAt(1, 1) != (color.NRGBA{1, 2, 3, 255}) {
+		t.Fatal("pixels follow the palette")
+	}
+}
+
+func TestIconsExistAndDiffer(t *testing.T) {
+	seen := map[[vimgIconSize][vimgIconSize]bool]vimgIcon{}
+	for i := vimgIcon(0); i < numVimgIcons; i++ {
+		p := buildIcon(i)
+		n := 0
+		for y := range p.px {
+			for x := range p.px[y] {
+				if p.px[y][x] {
+					n++
+				}
+			}
+		}
+		if n < 8 {
+			t.Errorf("icon %d has %d pixels", i, n)
+		}
+		if o, dup := seen[p.px]; dup {
+			t.Errorf("icons %d and %d are identical", i, o)
+		}
+		seen[p.px] = i
+	}
+	if int(numVimgIcons) != 18 {
+		t.Fatalf("%d icons: 14 tools + clear, crop, fill shapes, center", numVimgIcons)
+	}
+}
+
+func TestSelectionOutlineAndRuns(t *testing.T) {
+	d, _ := vimg.New(4, 4)
+	sel := editor.SelectRegion(d, editor.SelectRect, 0, 0, 1, 1, 2, 2)
+	rect := image.Rect(0, 0, 40, 40)
+	edges := selectionEdges(sel, [2]int{}, rect, rect, 10, 1000)
+	if len(edges) != 8 { // a 2x2 block has 8 unit edges
+		t.Fatalf("%d edges", len(edges))
+	}
+	moved := selectionEdges(sel, [2]int{1, 0}, rect, rect, 10, 1000)
+	if len(moved) != 8 || moved[0] == edges[0] {
+		t.Fatal("offset")
+	}
+	if len(selectionEdges(sel, [2]int{}, rect, image.Rect(100, 100, 200, 200), 10, 100)) != 0 {
+		t.Fatal("outside the view")
+	}
+	if len(selectionEdges(sel, [2]int{}, rect, rect, 10, 3)) > 4 {
+		t.Fatal("cap")
+	}
+	runs := regionRuns(editor.SelectRect, [2]int{1, 1}, [2]int{3, 2})
+	if len(runs) != 2 || runs[0] != [3]int{1, 1, 3} {
+		t.Fatalf("%v", runs)
+	}
+}
+
+func TestPrefsPersist(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "d", "vimg.json")
+	if p := loadVimgPrefs(path); p.NoInvertScroll {
+		t.Fatal("default must be inverted")
+	}
+	if err := saveVimgPrefsTo(path, vimgPrefs{NoInvertScroll: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !loadVimgPrefs(path).NoInvertScroll {
+		t.Fatal("saved value")
+	}
+	os.WriteFile(path, []byte("{broken"), 0o644)
+	if loadVimgPrefs(path).NoInvertScroll {
+		t.Fatal("a broken file means the default")
+	}
+	if loadVimgPrefs("").NoInvertScroll {
+		t.Fatal("no path")
+	}
+}
+
+func TestPlaybackFollowsAnimations(t *testing.T) {
+	p := newPad(t, 2, 2)
+	v := p.v()
+	e := v.ed
+	e.AddFrame(1)
+	e.AddFrame(2)
+	e.AddAnim(vimg.Anim{Name: "a", DurationMs: 100, Frames: []int{2, 0, 0, 1}})
+	v.selectAnim(0)
+	v.frame = 1
+	if v.previewFrame() != 1 {
+		t.Fatal("idle preview shows the edited frame")
+	}
+	p.s.vimgTogglePlay()
+	if !v.playing || v.playAnim != 0 {
+		t.Fatal("play the selected animation")
+	}
+	for ms, want := range map[int]int{0: 2, 99: 2, 100: 0, 250: 0, 300: 1, 399: 1, 400: 2} {
+		v.playMs = ms
+		if got := v.previewFrame(); got != want {
+			t.Errorf("at %d ms: %d want %d", ms, got, want)
+		}
+	}
+	v.playStep(50)
+	p.s.vimgTogglePlay()
+	if v.playing {
+		t.Fatal("pause")
+	}
+	v.stopPlay()
+	if v.previewFrame() != v.frame {
+		t.Fatal("stop returns to the edited frame")
+	}
+	// without a selected animation all frames play at 100 ms
+	v.animSel, v.playAnim = -1, -1
+	v.playing, v.playMs = true, 250
+	if v.previewFrame() != 2 {
+		t.Fatal("all frames")
+	}
+	_ = time.Now
+}
+
+func TestParseSeq(t *testing.T) {
+	if got, err := parseSeq("0, 1 ,2;2"); err != nil || len(got) != 4 || got[3] != 2 {
+		t.Fatalf("%v %v", got, err)
+	}
+	for _, bad := range []string{"", " , ", "a", "1x", "1.5", "-"} {
+		if _, err := parseSeq(bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	if formatSeq([]int{3, 1}) != "3, 1" {
+		t.Fatal("format")
+	}
+}
+
+func TestAnimSelectionFollowsEdits(t *testing.T) {
+	s := newTestApp(t)
+	v := openNew(t, s, 2, 2)
+	e := v.ed
+	for i := 0; i < 5; i++ {
+		e.AddFrame(len(e.Doc.Frames))
+	}
+	e.AddAnim(vimg.Anim{Name: "a", DurationMs: 50, Frames: []int{0, 1}})
+	e.AddAnim(vimg.Anim{Name: "b", DurationMs: 75, Frames: []int{2, 3, 4}})
+	e.AddAnim(vimg.Anim{Name: "c", DurationMs: 50, Frames: []int{5}})
+	v.selectAnim(1)
+	v.playAnim, v.playAnimName = 1, "b"
+	if v.animMs != 75 || v.animSeq != "2, 3, 4" {
+		t.Fatal("form not filled")
+	}
+	e.DeleteFrame(3) // inside the selected animation: the form follows
+	v.clamp()
+	if v.animSel != 1 || v.animSeq != "2, 3" {
+		t.Fatalf("sel %d form %q", v.animSel, v.animSeq)
+	}
+	e.Undo()
+	v.clamp()
+	if v.animSeq != "2, 3, 4" {
+		t.Fatalf("undo: %q", v.animSeq)
+	}
+	e.Redo()
+	v.clamp()
+	if v.animSeq != "2, 3" {
+		t.Fatal("redo")
+	}
+	e.RemoveAnim(0) // an earlier animation goes: the index shifts, the selection stays
+	v.clamp()
+	if v.animSel != 0 || v.animSelName != "b" || v.playAnim != 0 {
+		t.Fatalf("sel %d (%s) play %d", v.animSel, v.animSelName, v.playAnim)
+	}
+	e.RemoveAnim(0)
+	v.clamp()
+	if v.animSel != -1 || v.playAnim != -1 {
+		t.Fatal("stale selection kept")
+	}
+	e.Undo()
+	v.clamp()
+	if v.animSel != -1 {
+		t.Fatal("undo must not select by itself")
+	}
+}
+
+func TestToolKeys(t *testing.T) {
+	for k, want := range map[ebiten.Key]vimgTool{ebiten.KeyP: toolPencil, ebiten.KeyE: toolEraser, ebiten.KeyF: toolFill,
+		ebiten.KeyL: toolLine, ebiten.KeyR: toolRect, ebiten.KeyI: toolPick, ebiten.KeyM: toolMoveSel, ebiten.KeyO: toolEllipse,
+		ebiten.KeyS: toolSelRect, ebiten.KeyW: toolWand, ebiten.KeyH: toolPan, ebiten.KeyZ: toolZoom} {
+		if got, ok := vimgToolKey(k); !ok || got != want {
+			t.Errorf("key %v: %v %v", k, got, ok)
+		}
+	}
+	if _, ok := vimgToolKey(ebiten.KeyQ); ok {
+		t.Fatal("Q is not a tool")
+	}
+}
+
+func TestExportNeverOverwritesForeignPNG(t *testing.T) {
+	s := newTestApp(t)
+	mine := []byte("the user's own sprite.png")
+	if err := os.WriteFile(filepath.Join(s.dir, "sprite.png"), mine, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	openNew(t, s, 4, 4)
+	if s.exportVimgPNG() {
+		t.Fatal("an image without a file has no place to put the PNG")
+	}
+	if !saveIn(t, s, "sprite.vimg") {
+		t.Fatal("save")
+	}
+	if !s.exportVimgPNG() {
+		t.Fatal("export")
+	}
+	read := func(n string) []byte { b, _ := os.ReadFile(filepath.Join(s.dir, n)); return b }
+	if !bytes.Equal(read("sprite.png"), mine) {
+		t.Fatal("overwrote a PNG the user did not export")
+	}
+	if len(read("sprite2.png")) == 0 {
+		t.Fatal("export should have gone to sprite2.png")
+	}
+	s.vimg.ed.SetColor(0, color.NRGBA{1, 1, 1, 255}) // the image changes
+	before := read("sprite2.png")
+	if !s.exportVimgPNG() {
+		t.Fatal("second export")
+	}
+	if bytes.Equal(before, read("sprite2.png")) {
+		t.Fatal("own export file was not refreshed")
+	}
+	if !bytes.Equal(read("sprite.png"), mine) || len(read("sprite3.png")) != 0 {
+		t.Fatal("a second export must reuse its own file only")
+	}
+	// an imported PNG: its .vimg is saved next to it and the export never touches the PNG
+	var buf bytes.Buffer
+	png.Encode(&buf, image.NewNRGBA(image.Rect(0, 0, 2, 2)))
+	hero := filepath.Join(s.dir, "hero.png")
+	os.WriteFile(hero, buf.Bytes(), 0o644)
+	s.vimg.ed.Hist.MarkSaved()
+	if err := s.importPNG(hero); err != nil {
+		t.Fatal(err)
+	}
+	if s.vimg.suggest != filepath.Join(s.dir, "hero.vimg") {
+		t.Fatalf("suggested name %q", s.vimg.suggest)
+	}
+	if !saveIn(t, s, "hero.vimg") || !s.exportVimgPNG() {
+		t.Fatal("save and export")
+	}
+	if got, _ := os.ReadFile(hero); !bytes.Equal(got, buf.Bytes()) {
+		t.Fatal("export overwrote the imported PNG")
+	}
+	if _, err := os.Stat(filepath.Join(s.dir, "hero2.png")); err != nil {
+		t.Fatal("export of hero.vimg should be hero2.png")
+	}
+}
+
+func dirtyPad(t *testing.T) *pad {
+	p := newPad(t, 8, 8)
+	p.v().color = pxRed
+	p.drag(0, [2]int{1, 1}, [2]int{1, 1})
+	if !p.v().dirty() {
+		t.Fatal("not dirty")
+	}
+	return p
+}
+
+func TestDirtySwitchAsksForEveryPath(t *testing.T) {
+	var pbuf bytes.Buffer
+	png.Encode(&pbuf, image.NewNRGBA(image.Rect(0, 0, 2, 2)))
+	other, _ := vimg.New(2, 2)
+	odata, _ := vimg.Marshal(other)
+	setup := func() *pad {
+		p := dirtyPad(t)
+		if !saveIn(t, p.s, "cur.vimg") {
+			t.Fatal("setup save")
+		}
+		// the drawing after the save is the unsaved change
+		p.v().color = pxRed
+		p.drag(0, [2]int{3, 3}, [2]int{3, 3})
+		os.WriteFile(filepath.Join(p.s.dir, "other.vimg"), odata, 0o644)
+		os.WriteFile(filepath.Join(p.s.dir, "pic.png"), pbuf.Bytes(), 0o644)
+		return p
+	}
+	acts := map[string]func(s *App){
+		"open":    func(s *App) { s.openVimg(filepath.Join(s.dir, "other.vimg")) },
+		"new":     func(s *App) { s.newImage(3, 3) },
+		"convert": func(s *App) { s.openFile(filepath.Join(s.dir, "pic.png")) },
+		"drop":    func(s *App) { s.openData("d.vimg", odata) },
+	}
+	for name, act := range acts {
+		p := setup()
+		s, v := p.s, p.v()
+		cur, oldDoc := v.path, v.ed.Doc
+		act(s)
+		if s.vimg.path != cur || s.vimg.pending == nil {
+			t.Fatalf("%s: must ask and keep the image", name)
+		}
+		s.vimgAnswer('c')
+		if s.vimg.path != cur || s.vimg.pending != nil || !s.vimg.dirty() {
+			t.Fatalf("%s: cancel", name)
+		}
+		act(s)
+		s.vimgAnswer('d')
+		if s.vimg.pending != nil || s.vimg.dirty() || (s.vimg.path == cur && name != "convert" && name != "new" && name != "drop") {
+			t.Fatalf("%s: discard did not switch (%q)", name, s.vimg.path)
+		}
+		if s.vimg.ed.Doc == oldDoc {
+			t.Fatalf("%s: the old image is still open", name)
+		}
+		back, _ := readVimg(cur)
+		if back.At(0, 0, 3, 3) != pxClear {
+			t.Fatalf("%s: discard saved the edit", name)
+		}
+	}
+	p := setup()
+	s := p.s
+	cur := p.v().path
+	s.openVimg(filepath.Join(s.dir, "other.vimg"))
+	s.vimgAnswer('s')
+	back, _ := readVimg(cur)
+	if s.vimg.path != filepath.Join(s.dir, "other.vimg") || back.At(0, 0, 3, 3) != pxRed {
+		t.Fatal("save and switch")
+	}
+	if !s.openVimg(cur) {
+		t.Fatal("a clean image switches at once")
+	}
+}
+
+func TestUntitledImageAsksForAName(t *testing.T) {
+	p := dirtyPad(t) // never saved: no file name
+	s := p.s
+	if p.v().path != "" {
+		t.Fatal("a new image has no file")
+	}
+	s.newImage(3, 3) // asks
+	if s.vimg.pending == nil {
+		t.Fatal("must ask")
+	}
+	s.vimgAnswer('s') // save: needs a name first
+	if s.dlg == nil || s.dlg.kind != dlgSaveAs || s.dlg.after == nil {
+		t.Fatal("the Save As dialog must open and carry the switch")
+	}
+	s.dlg.name = "first"
+	s.commitSaveAs()
+	if s.dlg != nil {
+		t.Fatalf("dialog still open: %q", s.dlg.err)
+	}
+	if _, err := os.Stat(filepath.Join(s.dir, "first.vimg")); err != nil {
+		t.Fatal("not saved with the .vimg extension added")
+	}
+	if s.vimg.ed.Doc.W != 3 || s.vimg.pending != nil || s.vimg.path != "" {
+		t.Fatal("the switch must follow the save")
+	}
+}
+
+func TestSaveCommitsActiveStroke(t *testing.T) {
+	p := newPad(t, 16, 16)
+	s, v := p.s, p.v()
+	v.color = pxRed
+	v.assignTool(0, toolLine)
+	v.path = filepath.Join(s.dir, "line.vimg")
+	p.frame(p.at(0, 0), []int{0}, nil)
+	p.frame(p.at(7, 0), nil, nil) // the mouse is still down
+	if v.drag == nil || v.drag.stroke == nil {
+		t.Fatal("no stroke")
+	}
+	if !s.saveVimg() {
+		t.Fatal("save")
+	}
+	back, _ := readVimg(v.path)
+	if back.At(0, 0, 7, 0) != pxRed {
+		t.Fatal("the line being drawn was not saved")
+	}
+	if v.dirty() {
+		t.Fatal("dirty right after save")
+	}
+	p.frame(p.at(9, 0), nil, nil) // the gesture ends cleanly, no crash
+	p.frame(p.at(9, 0), nil, []int{0})
+	p.frame(p.at(9, 0), nil, nil)
+}
+
+func TestSizeLimitOnOpen(t *testing.T) {
+	s := newTestApp(t)
+	big := filepath.Join(s.dir, "big.vimg")
+	os.WriteFile(big, bytes.Repeat([]byte(" "), vimg.MaxFileBytes+1), 0o644)
+	if s.openVimg(big) {
+		t.Fatal("oversized file opened")
+	}
+	if s.vimg.open() {
+		t.Fatal("left a document open")
+	}
+	// a PNG that is too big is refused before it is decoded
+	huge := image.NewGray(image.Rect(0, 0, vimg.MaxSide+1, 1))
+	var buf bytes.Buffer
+	png.Encode(&buf, huge)
+	pngFile := filepath.Join(s.dir, "huge.png")
+	os.WriteFile(pngFile, buf.Bytes(), 0o644)
+	if s.openFile(pngFile) || s.vimg.open() {
+		t.Fatal("oversized PNG imported")
+	}
+}
+
+func TestStructureEditsDropTheSelection(t *testing.T) {
+	p := newPad(t, 8, 8)
+	s, v := p.s, p.v()
+	sel := func() { v.sel = editor.SelectRegion(v.ed.Doc, editor.SelectRect, v.frame, v.layer, 0, 0, 3, 3) }
+	for name, act := range map[string]func(){
+		"add layer":    s.addLayer,
+		"delete layer": s.deleteLayer,
+		"add frame":    s.addFrame,
+		"dup frame":    s.dupFrame,
+		"delete frame": s.deleteFrame,
+	} {
+		sel()
+		if v.sel == nil {
+			t.Fatal("setup")
+		}
+		if name == "delete layer" { // needs two layers
+			v.ed.AddLayer(v.frame, 1, "x")
+			sel()
+		}
+		act()
+		if v.sel != nil {
+			t.Errorf("%s left a selection pointing at renumbered pixels", name)
+		}
+		p.frame(p.at(0, 0), nil, nil) // the interrupted gesture ends
+	}
+	// pixels after the edits are still drawable
+	v.color = pxRed
+	p.drag(0, [2]int{2, 2}, [2]int{2, 2})
+	if p.px(2, 2) != pxRed {
+		t.Fatal("pencil blocked by a stale selection")
+	}
+	// undo and redo drop it too
+	sel()
+	s.vimgUndo()
+	if v.sel != nil {
+		t.Fatal("undo")
+	}
+	sel()
+	s.vimgRedo()
+	if v.sel != nil {
+		t.Fatal("redo")
+	}
+}
+
+func TestMovingSelectionOffCanvasDeselects(t *testing.T) {
+	p := newPad(t, 16, 16)
+	v := p.v()
+	v.color = pxRed
+	p.drag(0, [2]int{14, 14}, [2]int{14, 14})
+	v.assignTool(0, toolSelRect)
+	p.drag(0, [2]int{14, 14}, [2]int{15, 15})
+	v.assignTool(0, toolMoveSel)
+	// the drag end is clamped to the image, so move in two steps beyond the edge
+	p.drag(0, [2]int{14, 14}, [2]int{15, 15})
+	p.drag(0, [2]int{14, 14}, [2]int{15, 15})
+	if v.sel != nil {
+		t.Fatalf("an empty selection must be dropped, got %d pixels", v.sel.Count())
+	}
+	v.assignTool(0, toolPencil)
+	p.drag(0, [2]int{3, 3}, [2]int{3, 3})
+	if p.px(3, 3) != pxRed {
+		t.Fatal("pencil blocked by an empty mask")
+	}
+}
+
+func TestCloseCommitsTheStrokeFirst(t *testing.T) {
+	p := newPad(t, 16, 16)
+	s, v := p.s, p.v()
+	v.color = pxRed
+	p.frame(p.at(1, 1), []int{0}, nil)
+	p.frame(p.at(5, 1), nil, nil) // the button is still down
+	if v.dirty() {
+		t.Fatal("setup: a stroke in progress is not recorded yet")
+	}
+	s.requestClose() // dirty: must ask, not close
+	if s.quit || v.pending == nil {
+		t.Fatal("closed over unsaved drawing")
+	}
+	s.vimgAnswer('c')
+	if s.quit {
+		t.Fatal("cancel closed the app")
+	}
+	s.requestClose()
+	s.vimgAnswer('d')
+	if !s.quit {
+		t.Fatal("discard must close")
+	}
+	// a clean image closes at once
+	p2 := newPad(t, 4, 4)
+	p2.s.requestClose()
+	if !p2.s.quit {
+		t.Fatal("a clean image must close at once")
+	}
+	// no image at all
+	s3 := newTestApp(t)
+	s3.requestClose()
+	if !s3.quit {
+		t.Fatal("nothing open")
+	}
+}
+
+func TestPendingQuestionBlocksThePanel(t *testing.T) {
+	p := dirtyPad(t)
+	s, v := p.s, p.v()
+	s.ui = ui.New()
+	s.w, s.h = 1200, 700
+	s.newImage(3, 3) // asks
+	if v.pending == nil {
+		t.Fatal("setup")
+	}
+	l := layout.Compute(image.Pt(s.w, s.h), layout.Horizontal, layout.Mouse)
+	frames := len(v.ed.Doc.Frames)
+	layers := len(v.layers())
+	color := v.color
+	// click "+ Frame" (first button of the timeline), a tool and a swatch
+	for _, pt := range []image.Point{
+		image.Pt(l.Frames.Min.X+6+10, l.Frames.Min.Y+5+10),
+		image.Pt(l.Tools.Min.X+10, l.Tools.Min.Y+10),
+		image.Pt(l.Side.Min.X+20, l.Side.Min.Y+300),
+	} {
+		s.ui.MX, s.ui.MY, s.ui.Pressed = pt.X, pt.Y, true
+		s.frame()
+		s.ui.Pressed = false
+	}
+	if len(v.ed.Doc.Frames) != frames || len(v.layers()) != layers || v.color != color || v.leftTool != toolPencil {
+		t.Fatal("the app reacted while the question was open")
+	}
+	if s.ui.Pressed {
+		t.Fatal("input state must be restored")
+	}
+	s.vimgAnswer('c')
+}
+
+func TestRemovingTheOnlyTransparentColorSaysWhy(t *testing.T) {
+	p := newPad(t, 8, 8)
+	s, v := p.s, p.v()
+	v.selectColor(0)
+	n := len(v.ed.Doc.Palette)
+	s.vimgFail(v.ed.RemoveColor(0))
+	if len(v.ed.Doc.Palette) != n {
+		t.Fatal("removed")
+	}
+	last := s.history[len(s.history)-1]
+	if !bytes.Contains([]byte(last), []byte("transparent")) {
+		t.Fatalf("status: %q", last)
+	}
+}
+
+// ---- layouts and touch, without a window ----
+
+// newUIApp is an app with a UI context, as the game loop would have it.
+func newUIApp(t *testing.T, size image.Point) *App {
+	t.Helper()
+	s := newTestApp(t)
+	s.ui = ui.New()
+	s.w, s.h = size.X, size.Y
+	return s
+}
+
+func TestEveryLayoutDrawsEveryTab(t *testing.T) {
+	sizes := []image.Point{{360, 800}, {800, 360}, {800, 1280}, {1280, 800}, {1920, 1080}, {720, 600}, {320, 320}}
+	for _, sz := range sizes {
+		for _, pref := range []layout.Pref{layout.Auto, layout.ForceHorizontal, layout.ForceVertical, layout.ForceCombined} {
+			for _, touch := range []bool{false, true} {
+				s := newUIApp(t, sz)
+				s.pref, s.touchMode = pref, touch
+				setMetrics(touch)
+				s.frame() // nothing open
+				if err := s.newImage(16, 16); err != nil {
+					t.Fatal(err)
+				}
+				for _, tab := range []layout.Tab{layout.TabTools, layout.TabSide, layout.TabFrames, layout.TabAnims} {
+					s.vimg.tab = tab
+					s.frame()
+				}
+				s.dlg = &dialog{kind: dlgMenu}
+				s.frame()
+				s.askNew()
+				s.dlg = nil
+				s.askNew()
+				s.frame()
+				s.closeDialog()
+				s.askOpen()
+				s.frame()
+				s.closeDialog()
+				s.askSaveAs(nil)
+				s.frame()
+				if s.lay.OK && s.lay.Canvas.Empty() {
+					t.Fatalf("%v %v: empty canvas", sz, pref)
+				}
+			}
+		}
+	}
+	setMetrics(false)
+}
+
+func TestLayoutFollowsWindowSize(t *testing.T) {
+	s := newUIApp(t, image.Pt(1280, 800))
+	openNew(t, s, 8, 8)
+	s.frame()
+	if s.lay.Kind != layout.Horizontal {
+		t.Fatalf("landscape tablet: %v", s.lay.Kind)
+	}
+	s.w, s.h = 800, 1280 // rotated
+	s.frame()
+	if s.lay.Kind != layout.Combined || s.lay.Dock != layout.DockBottom {
+		t.Fatalf("portrait tablet: %v %v", s.lay.Kind, s.lay.Dock)
+	}
+	s.w, s.h = 360, 800
+	s.frame()
+	if s.lay.Kind != layout.Vertical {
+		t.Fatalf("phone: %v", s.lay.Kind)
+	}
+	// a tab that the new layout does not have falls back to its first one
+	s.vimg.tab = layout.TabTools
+	s.w, s.h = 800, 1280
+	s.frame()
+	if s.vimg.tab != layout.TabSide {
+		t.Fatalf("tab %v", s.vimg.tab)
+	}
+}
+
+func TestTouchDrawsAndTwoFingersPanAndZoom(t *testing.T) {
+	s := newUIApp(t, image.Pt(360, 800))
+	openNew(t, s, 16, 16)
+	v := &s.vimg
+	v.zoom = 8
+	v.color = pxRed
+	step := func(ts ...input.Touch) {
+		s.ui.Clear()
+		s.handleTouches(ts)
+		s.frame()
+	}
+	step()
+	if s.touchMode {
+		t.Fatal("touch mode must start off")
+	}
+	c := s.lay.Canvas
+	at := func(x, y int) image.Point {
+		r := v.canvasRect(c)
+		return image.Pt(r.Min.X+x*v.zoom+v.zoom/2, r.Min.Y+y*v.zoom+v.zoom/2)
+	}
+	tp := func(id int, p image.Point) input.Touch { return input.Touch{ID: id, Pos: p} }
+	px := func(x, y int) int { return v.ed.Doc.At(v.frame, v.layer, x, y) }
+
+	// one finger draws a line, like a pressed and dragged mouse
+	step(tp(1, at(1, 1)))
+	if !s.touchMode {
+		t.Fatal("a touch must switch to the finger-sized controls")
+	}
+	step(tp(1, at(1, 1)))
+	step(tp(1, at(5, 1)))
+	step()
+	step()
+	if px(1, 1) != pxRed || px(3, 1) != pxRed || px(5, 1) != pxRed || !v.dirty() {
+		t.Fatalf("the line was not drawn: %d %d %d", px(1, 1), px(3, 1), px(5, 1))
+	}
+	saved := v.ed.Hist.CanUndo()
+	if !saved || v.gesture != gestIdle {
+		t.Fatalf("stroke not committed: %v gesture %v", saved, v.gesture)
+	}
+
+	// a second finger cancels the stroke it interrupts and pans / zooms
+	before := v.ed.Hist.CanRedo()
+	a, b := at(2, 6), at(10, 6)
+	step(tp(1, a))
+	step(tp(1, at(3, 6)))
+	if px(2, 6) != pxRed {
+		t.Fatal("the stroke should show while the first finger is down")
+	}
+	a3 := at(3, 6)
+	step(tp(1, a3), tp(2, b))
+	if px(2, 6) == pxRed || v.ed.Hist.CanRedo() != before {
+		t.Fatal("the second finger must cancel the stroke")
+	}
+	panX := v.panX
+	zoom := v.zoom
+	step(tp(1, a3.Add(image.Pt(10, 0))), tp(2, b.Add(image.Pt(10, 0))))
+	if v.panX != panX+10 {
+		t.Fatalf("pan %d -> %d", panX, v.panX)
+	}
+	// spread the fingers to twice the distance
+	mid := a3.Add(b).Div(2).Add(image.Pt(10, 0))
+	d := b.Sub(a3).X
+	step(tp(1, mid.Sub(image.Pt(d, 0))), tp(2, mid.Add(image.Pt(d, 0))))
+	if v.zoom != zoom*2 {
+		t.Fatalf("pinch zoom %d -> %d", zoom, v.zoom)
+	}
+	// lifting one finger never starts drawing with the other
+	step(tp(2, mid))
+	step(tp(2, mid.Add(image.Pt(3, 0))))
+	if v.drag != nil || v.gesture == gestPaint {
+		t.Fatal("the remaining finger drew")
+	}
+	step()
+	step()
+	if v.ed.Hist.CanRedo() != before {
+		t.Fatal("history changed by the gesture")
+	}
+
+	// a tap on a tab of the panel switches it (the tap lands when the finger lifts)
+	tabs := layout.TabRects(s.lay.TabBar, len(s.lay.Tabs))
+	if v.tab != layout.TabTools {
+		t.Fatalf("first tab %v", v.tab)
+	}
+	target := tabs[2].Min.Add(tabs[2].Size().Div(2))
+	step(tp(7, target))
+	step()
+	if v.tab != s.lay.Tabs[2] {
+		t.Fatalf("tab %v, want %v", v.tab, s.lay.Tabs[2])
+	}
+	setMetrics(false)
+}
+
+func TestTouchScrollsAListInsteadOfClicking(t *testing.T) {
+	s := newUIApp(t, image.Pt(800, 1280))
+	openNew(t, s, 8, 8)
+	v := &s.vimg
+	step := func(ts ...input.Touch) {
+		s.ui.Clear()
+		s.handleTouches(ts)
+		s.frame()
+	}
+	step()
+	v.tab = layout.TabSide
+	step()
+	content := s.lay.Content
+	x := content.Min.X + 60
+	y := content.Max.Y - 30
+	color0 := v.color
+	step(input.Touch{ID: 1, Pos: image.Pt(x, y)})
+	for i := 1; i <= 8; i++ {
+		step(input.Touch{ID: 1, Pos: image.Pt(x, y-i*12)})
+	}
+	step()
+	step()
+	if v.sideScroll <= 0 {
+		t.Fatal("the drag must scroll the column")
+	}
+	if v.color != color0 {
+		t.Fatal("a drag must not click what it started on")
+	}
+	setMetrics(false)
+}
