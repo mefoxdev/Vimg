@@ -2,10 +2,12 @@ package layout
 
 import "image"
 
-// The touch layout: a thin bar on top, a permanent tool column at the left
-// edge, the canvas, and ONE low tab panel (under the canvas in portrait, at
-// the right in landscape). Nothing in it scrolls: a page that has more than
-// fits is split into pages with previous/next buttons (see Pager).
+// The touch layout: a thin bar on top, a permanent one-column tool column at
+// the left edge, the canvas, and ONE low tab panel (under the canvas in
+// portrait, at the right in landscape). Two things scroll with a finger: the
+// tool column (vertically) and the palette row of the Color tab
+// (horizontally). Other lists are split into pages with previous/next buttons
+// (see Pager). The color mixer is drawn inside the panel, which grows for it.
 
 // TTab is a page of the touch panel.
 type TTab int
@@ -57,25 +59,47 @@ type TouchLayout struct {
 	Page image.Rectangle
 }
 
-// ToolGrid picks the cell size and the number of columns of the tool column
-// for n icons in a column of the given height: the biggest cell (48 down to
-// 40) whose columns take at most 40% of the width.
-func ToolGrid(w, h, n int) (cell, cols int) {
-	for _, c := range []int{TouchTarget, 44, TouchMinCell} {
-		rows := max(h/c, 1)
-		cols = (n + rows - 1) / rows
-		cell = c
-		if cols*c*5 <= w*2 {
-			return
-		}
+// Mixer sizes (logical pixels).
+const (
+	MixerRowH   = 44  // rows of hex, alpha and buttons
+	MixerMinRow = 150 // the smallest hue ring
+	// MixerMaxFrac is the biggest share (percent) of the window height a bottom
+	// panel takes for the mixer.
+	MixerMaxFrac = 55
+)
+
+// MixerNeed is the height the mixer needs in a panel w wide (without the
+// panel's own margin): the ring above three rows, or, when the panel is wide
+// enough, the ring beside the same three rows.
+func MixerNeed(w int) int {
+	rows := func(n int) int { return n*(MixerRowH+TouchGap) + TouchGap }
+	if w-8 >= 460 {
+		return max(rows(3)+8, MixerMinRow+8)
 	}
-	return
+	return MixerMinRow + rows(3) + 8
+}
+
+// ClampOff limits a scroll offset to 0..content-view.
+func ClampOff(off, content, view int) int {
+	return min(max(off, 0), max(content-view, 0))
+}
+
+// EnsureVisible changes off minimally so that the item [a,b) (content
+// coordinates) lies inside a view of the given length.
+func EnsureVisible(off, a, b, view int) int {
+	if b-off > view {
+		off = b - view
+	}
+	if a-off < 0 {
+		off = a
+	}
+	return max(off, 0)
 }
 
 // ComputeTouch divides a window for touch use. pref only decides the side of
 // the panel: ForceHorizontal puts it at the right, ForceVertical at the
 // bottom, otherwise it follows the shape of the window.
-func ComputeTouch(size image.Point, pref Pref, nTools int) TouchLayout {
+func ComputeTouch(size image.Point, pref Pref, nTools int, mixer bool) TouchLayout {
 	win := image.Rectangle{Max: size}
 	l := TouchLayout{Window: win}
 	if size.X < MinW || size.Y < MinH {
@@ -84,8 +108,9 @@ func ComputeTouch(size image.Point, pref Pref, nTools int) TouchLayout {
 	l.OK = true
 	l.Bar = image.Rect(0, 0, size.X, TouchBar)
 	bodyH := size.Y - TouchBar
-	l.ToolCell, l.ToolCols = ToolGrid(size.X, bodyH, nTools)
-	tw := l.ToolCols*l.ToolCell + (l.ToolCols+1)*0
+	_ = bodyH
+	l.ToolCell, l.ToolCols = TouchTarget, 1 // always one column; it scrolls
+	tw := l.ToolCell
 	l.Tools = image.Rect(0, TouchBar, tw, size.Y)
 	rest := image.Rect(tw, TouchBar, size.X, size.Y)
 	l.Page = rest
@@ -99,6 +124,9 @@ func ComputeTouch(size image.Point, pref Pref, nTools int) TouchLayout {
 	if right {
 		l.Dock = DockRight
 		pw := min(max(rest.Dx()*38/100, 300), 380)
+		if mixer {
+			pw += 60
+		}
 		pw = min(pw, rest.Dx()*60/100)
 		l.Panel = image.Rect(rest.Max.X-pw, rest.Min.Y, rest.Max.X, rest.Max.Y)
 		l.Canvas = image.Rect(rest.Min.X, rest.Min.Y, l.Panel.Min.X, rest.Max.Y)
@@ -107,26 +135,33 @@ func ComputeTouch(size image.Point, pref Pref, nTools int) TouchLayout {
 		// at least the strip, a row of actions, a row of list items and the margins
 		ph := max(size.Y/4, TouchTabH+2*TouchTarget+3*TouchGap)
 		ph = min(ph, rest.Dy()/2)
+		if mixer {
+			ph = min(max(MixerNeed(rest.Dx()), ph), rest.Dy()*MixerMaxFrac/100)
+		}
 		l.Panel = image.Rect(rest.Min.X, rest.Max.Y-ph, rest.Max.X, rest.Max.Y)
 		l.Canvas = image.Rect(rest.Min.X, rest.Min.Y, rest.Max.X, l.Panel.Min.Y)
 	}
 	l.TabBar = image.Rect(l.Panel.Min.X, l.Panel.Min.Y, l.Panel.Max.X, l.Panel.Min.Y+TouchTabH)
+	if mixer {
+		l.TabBar = image.Rectangle{Min: l.Panel.Min, Max: image.Pt(l.Panel.Max.X, l.Panel.Min.Y)}
+	}
 	l.Content = image.Rect(l.Panel.Min.X, l.TabBar.Max.Y, l.Panel.Max.X, l.Panel.Max.Y)
 	return l
 }
 
-// ToolRects returns the n cells of the tool column, column by column from the
-// left, top to bottom in each.
-func (l TouchLayout) ToolRects(n int) []image.Rectangle {
+// ToolRects returns the n cells of the tool column, top to bottom, moved up by
+// the scroll offset off. Cells may lie outside the column: clip them.
+func (l TouchLayout) ToolRects(n, off int) []image.Rectangle {
 	out := make([]image.Rectangle, n)
-	rows := max(l.Tools.Dy()/l.ToolCell, 1)
 	for i := range out {
-		cx, cy := i/rows, i%rows
-		x, y := l.Tools.Min.X+cx*l.ToolCell, l.Tools.Min.Y+cy*l.ToolCell
+		x, y := l.Tools.Min.X, l.Tools.Min.Y+i*l.ToolCell-off
 		out[i] = image.Rect(x, y, x+l.ToolCell, y+l.ToolCell).Inset(1)
 	}
 	return out
 }
+
+// ToolContent is the full height of n cells.
+func (l TouchLayout) ToolContent(n int) int { return n * l.ToolCell }
 
 // Pager is the geometry of a paged grid inside a rectangle: cells of one size,
 // all items on one page when they fit, otherwise per-page cells and previous /

@@ -59,14 +59,20 @@ func checkTargets(t *testing.T, s *App, what string) {
 		}
 		min := 44
 		switch {
-		case strings.HasPrefix(a.name, "color "), a.name == "mix", a.name == "all colors":
-			min = 32
+		case strings.HasPrefix(a.name, "color "):
+			min = 8 // a swatch cut by the edge of the scrolling row; the row itself is checked below
 		case strings.HasPrefix(a.name, "tool "):
-			min = layout.TouchMinCell - 2 // the cell minus its 1px inset on both sides
+			min = 8 // a cell cut by the edge of the scrolling column
 		case a.name == "alpha":
 			min = 0 // a full-width slider; only its height counts
 		case a.name == "color wheel":
 			min = 150
+		}
+		if strings.HasPrefix(a.name, "color ") && a.r.Dy() < clrMin {
+			t.Errorf("%s: %q is %v high, below %d", what, a.name, a.r.Dy(), clrMin)
+		}
+		if strings.HasPrefix(a.name, "tool ") && a.r.Dx() < layout.TouchTarget-2 {
+			t.Errorf("%s: %q is %v wide", what, a.name, a.r.Dx())
 		}
 		if a.r.Dx() < min || a.r.Dy() < min {
 			t.Errorf("%s: %q is %v, below %d", what, a.name, a.r.Size(), min)
@@ -97,7 +103,7 @@ func TestTouchEveryPageFitsEverySize(t *testing.T) {
 						t.Errorf("%s: the panel takes %d of %d", name(tab.String()), s.tl.Panel.Dy(), s.h)
 					}
 				}
-				for _, pg := range []tPage{tpColor, tpPalette, tpLayer, tpFrame, tpAnim} {
+				for _, pg := range []tPage{tpLayer, tpFrame, tpAnim} {
 					v.tpage = pg
 					idleFrames(s, 2)
 					checkTargets(t, s, name(fmt.Sprint("page ", pg)))
@@ -105,6 +111,44 @@ func TestTouchEveryPageFitsEverySize(t *testing.T) {
 						t.Errorf("%s: the canvas must be inactive under a page", name(fmt.Sprint(pg)))
 					}
 				}
+			}
+		}
+	}
+}
+
+func TestTouchMixerPanelFitsEverySize(t *testing.T) {
+	for _, sz := range touchSizes {
+		for _, pref := range []layout.Pref{layout.Auto, layout.ForceHorizontal, layout.ForceVertical, layout.ForceCombined} {
+			s := newTouchEditor(t, sz, pref, true)
+			v := &s.vimg
+			normal := s.tl
+			v.tpage = tpColor
+			idleFrames(s, 2)
+			what := fmt.Sprintf("%v %v mixer", sz, pref)
+			checkTargets(t, s, what)
+			l := s.tl
+			if !s.lay.Canvas.Empty() {
+				t.Errorf("%s: the canvas must get no input", what)
+			}
+			if l.Canvas.Dx() < 150 || l.Canvas.Dy() < 150 {
+				t.Errorf("%s: the canvas %v is too small beside the mixer", what, l.Canvas.Size())
+			}
+			if l.Dock == layout.DockBottom {
+				if l.Panel.Dy()*100 > sz.Y*layout.MixerMaxFrac+100 || l.Panel.Dy() < normal.Panel.Dy() {
+					t.Errorf("%s: panel %d high (normal %d, window %d)", what, l.Panel.Dy(), normal.Panel.Dy(), sz.Y)
+				}
+			}
+			for _, name := range []string{"color wheel", "preview", "field vimg.hex", "alpha", "add color", "apply color", "remove color", "back"} {
+				r := find(t, s, name)
+				if !r.In(l.Panel) {
+					t.Errorf("%s: %q %v is outside the panel %v", what, name, r, l.Panel)
+				}
+			}
+			// closing the mixer gives the normal panel back
+			tap(s, center(find(t, s, "back")))
+			idleFrames(s, 2)
+			if v.tpage != tpNone || s.tl.Panel != normal.Panel {
+				t.Errorf("%s: the panel did not return to %v: %v", what, normal.Panel, s.tl.Panel)
 			}
 		}
 	}
@@ -196,51 +240,6 @@ func TestTouchPaletteIsReachableInTwoTaps(t *testing.T) {
 	}
 }
 
-func TestTouchAllColorsPageShowsEveryColor(t *testing.T) {
-	// 71 colors: all of them on one page where the screen is big enough, and
-	// every color reachable by paging where it is not
-	for _, sz := range touchSizes {
-		s := newTouchEditor(t, sz, layout.Auto, false)
-		v := &s.vimg
-		v.tpage = tpPalette
-		idleFrames(s, 2)
-		seen := map[int]bool{}
-		for page := 0; page < 20; page++ {
-			for _, a := range s.targets {
-				var i int
-				if _, err := fmt.Sscanf(a.name, "color %d", &i); err == nil {
-					seen[i] = true
-				}
-			}
-			next := image.Rectangle{}
-			for _, a := range s.targets {
-				if a.name == "all next" {
-					next = a.r
-				}
-			}
-			if next.Empty() {
-				break
-			}
-			tap(s, center(next))
-		}
-		if len(seen) != len(v.ed.Doc.Palette) {
-			t.Fatalf("%v: %d of %d colors reachable", sz, len(seen), len(v.ed.Doc.Palette))
-		}
-		// the page is closed by choosing a color
-		var r image.Rectangle
-		for _, a := range s.targets {
-			if strings.HasPrefix(a.name, "color ") {
-				r = a.r
-				break
-			}
-		}
-		tap(s, center(r))
-		if v.tpage != tpNone {
-			t.Fatalf("%v: choosing a color must close the page", sz)
-		}
-	}
-}
-
 func TestTouchEveryColorAndLayerAndFrameIsReachable(t *testing.T) {
 	s := newTouchEditor(t, image.Pt(360, 640), layout.Auto, true)
 	v := &s.vimg
@@ -272,7 +271,6 @@ func TestTouchEveryColorAndLayerAndFrameIsReachable(t *testing.T) {
 			t.Fatalf("%s: %d of %d reachable", prefix, len(seen), want)
 		}
 	}
-	reach(layout.TTColor, "color", "palette next", 256)
 	reach(layout.TTLayers, "layer", "layer next", len(v.layers()))
 	reach(layout.TTFrames, "frame", "frame next", len(v.ed.Doc.Frames))
 	reach(layout.TTAnims, "anim", "anim next", len(v.ed.Doc.Anims))
@@ -331,7 +329,7 @@ func TestTouchColorMixerDragsDoNotDraw(t *testing.T) {
 		if v.tpage != tpColor {
 			t.Fatalf("%v: the mixer did not open", sz)
 		}
-		w, sq, _, _ := mixerGeom(s.tl.Page.Inset(8))
+		w, sq, _, _ := mixerGeom(s.tl.Panel.Inset(4))
 		step := func(p image.Point, down bool) {
 			s.ui.Clear()
 			if down {
@@ -359,10 +357,11 @@ func TestTouchColorMixerDragsDoNotDraw(t *testing.T) {
 		}
 		// drag in the triangle, also far outside it (clamped to the triangle)
 		a, wh, _ := w.Vertices(v.picker.H)
-		for _, p := range []editor.Point{{X: (a.X + wh.X) / 2, Y: (a.Y + wh.Y) / 2}, {X: float64(sq.Min.X), Y: float64(sq.Min.Y) + 3}} {
+		for _, p := range []editor.Point{{X: float64(sq.Min.X), Y: float64(sq.Min.Y) + 3}, {X: (a.X + wh.X) / 2, Y: (a.Y + wh.Y) / 2}} {
 			q := image.Pt(int(p.X), int(p.Y))
 			step(q, true)
 			step(q, true)
+			step(image.Point{}, false)
 		}
 		step(image.Point{}, false)
 		step(image.Point{}, false)
@@ -421,7 +420,7 @@ func TestTouchMixerMatchesRGBA(t *testing.T) {
 	v := &s.vimg
 	v.tpage = tpColor
 	idleFrames(s, 2)
-	w, _, _, _ := mixerGeom(s.tl.Page.Inset(8))
+	w, _, _, _ := mixerGeom(s.tl.Panel.Inset(4))
 	// a point on the pure-hue corner of the triangle gives the fully saturated hue
 	v.picker = editor.NewCandidate(color.NRGBA{10, 20, 30, 255})
 	v.picker.SetHueAt(w, w.RingPoint(0))
@@ -473,6 +472,182 @@ func TestTouchActionsThatChangeTheListsDoNotLeaveStaleState(t *testing.T) {
 			if err := checkApp(s); err != nil {
 				t.Fatalf("%s: %v", c.name, err)
 			}
+		}
+	}
+}
+
+// dragTouch moves one finger from a to b in steps and lifts it.
+func dragTouch(s *App, a, b image.Point, steps int) {
+	step := func(ts ...input.Touch) { s.ui.Clear(); s.handleTouches(ts); s.frame() }
+	step(input.Touch{ID: 1, Pos: a})
+	for i := 1; i <= steps; i++ {
+		step(input.Touch{ID: 1, Pos: a.Add(b.Sub(a).Mul(i).Div(steps))})
+	}
+	step()
+	step()
+}
+
+func colorTargets(s *App) map[int]image.Rectangle {
+	m := map[int]image.Rectangle{}
+	for _, a := range s.targets {
+		var i int
+		if _, err := fmt.Sscanf(a.name, "color %d", &i); err == nil && strings.HasPrefix(a.name, "color ") {
+			m[i] = a.r
+		}
+	}
+	return m
+}
+
+func TestTouchPaletteRowScrollsSideways(t *testing.T) {
+	for _, sz := range touchSizes {
+		s := newTouchEditor(t, sz, layout.Auto, true)
+		v := &s.vimg
+		v.ttab = layout.TTColor
+		v.selectColor(0)
+		idleFrames(s, 2)
+		first := colorTargets(s)
+		if _, ok := first[0]; !ok || len(first) >= len(v.ed.Doc.Palette) {
+			t.Fatalf("%v: %d of %d colors visible, color 0 %v", sz, len(first), len(v.ed.Doc.Palette), ok)
+		}
+		before := append([]byte(nil), v.ed.Doc.Frames[0].Layers[0].Pix...)
+		hist, col, off := v.ed.Hist.Len(), v.color, v.clrOff
+		// a drag to the left scrolls the row and selects nothing
+		from := center(first[1])
+		dragTouch(s, from, from.Sub(image.Pt(150, 0)), 10)
+		if v.color != col || v.clrOff <= off || v.ed.Hist.Len() != hist || string(v.ed.Doc.Frames[0].Layers[0].Pix) != string(before) {
+			t.Fatalf("%v: drag: color %d->%d, offset %d->%d", sz, col, v.color, off, v.clrOff)
+		}
+		if _, ok := colorTargets(s)[0]; ok {
+			t.Fatalf("%v: color 0 is still visible after scrolling", sz)
+		}
+		// a tap after the scroll selects the swatch that is under the finger
+		vis := colorTargets(s)
+		k, r := -1, image.Rectangle{}
+		for i, rr := range vis {
+			if i > k && rr.Dx() >= clrMin {
+				k, r = i, rr
+			}
+		}
+		if k < 0 {
+			t.Fatalf("%v: no swatch after scrolling", sz)
+		}
+		tap(s, center(r))
+		if v.color != k {
+			t.Fatalf("%v: tapped color %d, got %d", sz, k, v.color)
+		}
+		// dragging right comes back; far past the end stops at the last color
+		dragTouch(s, center(r), center(r).Add(image.Pt(5000, 0)), 20)
+		if v.clrOff != 0 {
+			t.Fatalf("%v: offset %d after dragging back", sz, v.clrOff)
+		}
+		for i := 0; i < 80; i++ {
+			dragTouch(s, image.Pt(s.tl.Content.Max.X-20, s.tl.Content.Min.Y+30), image.Pt(s.tl.Content.Min.X+80, s.tl.Content.Min.Y+30), 3)
+		}
+		if _, ok := colorTargets(s)[len(v.ed.Doc.Palette)-1]; !ok {
+			t.Fatalf("%v: the last color is not reachable", sz)
+		}
+		// the current color is scrolled into view when it changes
+		v.selectColor(100)
+		idleFrames(s, 2)
+		if _, ok := colorTargets(s)[100]; !ok {
+			t.Fatalf("%v: the current color is not visible", sz)
+		}
+		v.selectColor(3)
+		idleFrames(s, 2)
+		if _, ok := colorTargets(s)[3]; !ok {
+			t.Fatalf("%v: the current color 3 is not visible", sz)
+		}
+	}
+}
+
+func TestTouchToolColumnScrollsAndKeepsTheToolVisible(t *testing.T) {
+	for _, sz := range touchSizes {
+		s := newTouchEditor(t, sz, layout.Auto, false)
+		v := &s.vimg
+		col := s.tl.Tools
+		toolRects := func() map[string]image.Rectangle {
+			m := map[string]image.Rectangle{}
+			for _, a := range s.targets {
+				if strings.HasPrefix(a.name, "tool ") {
+					m[a.name] = a.r
+					if !a.r.In(col) {
+						t.Fatalf("%v: %s %v outside the column %v", sz, a.name, a.r, col)
+					}
+				}
+			}
+			return m
+		}
+		if len(toolRects()) == 0 {
+			t.Fatalf("%v: no tools", sz)
+		}
+		before := append([]byte(nil), v.ed.Doc.Frames[0].Layers[0].Pix...)
+		hist := v.ed.Hist.Len()
+		// a drag up scrolls, selects nothing and draws nothing
+		tool := v.leftTool
+		for i := 0; i < 4; i++ {
+			dragTouch(s, image.Pt(col.Min.X+20, col.Max.Y-30), image.Pt(col.Min.X+20, col.Min.Y+20), 6)
+		}
+		if v.leftTool != tool || v.ed.Hist.Len() != hist || string(v.ed.Doc.Frames[0].Layers[0].Pix) != string(before) {
+			t.Fatalf("%v: a drag in the tool column changed the tool or the image", sz)
+		}
+		rs := toolRects()
+		if _, ok := rs["tool center"]; !ok {
+			t.Fatalf("%v: the last button is not reachable (offset %d)", sz, v.toolOff)
+		}
+		if _, ok := rs["tool "+vimgToolNames[toolPencil]]; ok && s.tl.ToolContent(16) > col.Dy() {
+			if r := rs["tool "+vimgToolNames[toolPencil]]; r.Dy() >= layout.TouchTarget-2 {
+				t.Fatalf("%v: the first tool is fully visible at the end of a scrolled column", sz)
+			}
+		}
+		// dragging down brings the first tools back; a tap selects what is under the finger
+		for i := 0; i < 4; i++ {
+			dragTouch(s, image.Pt(col.Min.X+20, col.Min.Y+20), image.Pt(col.Min.X+20, col.Max.Y-30), 6)
+		}
+		if v.toolOff != 0 {
+			t.Fatalf("%v: offset %d after dragging back", sz, v.toolOff)
+		}
+		tap(s, center(find(t, s, "tool "+vimgToolNames[toolEllipse])))
+		if _, ok := toolRects()["tool "+vimgToolNames[toolEllipse]]; !ok || v.leftTool != toolEllipse {
+			t.Fatalf("%v: tool %v", sz, v.leftTool)
+		}
+		// the current tool is scrolled into view when it changes (e.g. by key)
+		v.assignTool(0, toolPencil)
+		idleFrames(s, 2)
+		if r, ok := toolRects()["tool "+vimgToolNames[toolPencil]]; !ok || r.Dy() < layout.TouchTarget-2 {
+			t.Fatalf("%v: the current tool is not fully visible: %v", sz, r)
+		}
+		v.assignTool(0, toolMoveSel)
+		idleFrames(s, 2)
+		if r, ok := toolRects()["tool "+vimgToolNames[toolMoveSel]]; !ok || r.Dy() < layout.TouchTarget-2 {
+			t.Fatalf("%v: the current tool is not fully visible: %v", sz, r)
+		}
+		// the column is one column
+		for _, r := range toolRects() {
+			if r.Min.X < col.Min.X || r.Max.X > col.Max.X {
+				t.Fatalf("%v: a tool leaves the single column", sz)
+			}
+		}
+	}
+}
+
+func TestTouchMixerCanvasGetsNoInputAndHexIsVisible(t *testing.T) {
+	for _, sz := range touchSizes {
+		s := newTouchEditor(t, sz, layout.Auto, false)
+		v := &s.vimg
+		tap(s, center(find(t, s, "current color")))
+		if v.tpage != tpColor {
+			t.Fatalf("%v: the mixer did not open", sz)
+		}
+		before := append([]byte(nil), v.ed.Doc.Frames[0].Layers[0].Pix...)
+		c := s.tl.Canvas
+		dragTouch(s, c.Min.Add(image.Pt(20, 20)), c.Max.Sub(image.Pt(20, 20)), 8)
+		tap(s, center(c))
+		if v.ed.Hist.Len() != 0 || string(v.ed.Doc.Frames[0].Layers[0].Pix) != string(before) {
+			t.Fatalf("%v: a gesture on the canvas drew while the mixer was open", sz)
+		}
+		hex := find(t, s, "field vimg.hex")
+		if !hex.In(s.tl.Panel) || hex.Dy() < 44 {
+			t.Fatalf("%v: the hex field %v is outside the panel %v", sz, hex, s.tl.Panel)
 		}
 	}
 }

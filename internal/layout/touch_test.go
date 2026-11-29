@@ -11,7 +11,7 @@ var touchSizes = []image.Point{{360, 640}, {360, 800}, {400, 800}, {800, 360}, {
 func TestComputeTouchPartitionsTheWindow(t *testing.T) {
 	for _, sz := range touchSizes {
 		for _, pref := range []Pref{Auto, ForceHorizontal, ForceVertical, ForceCombined} {
-			l := ComputeTouch(sz, pref, 16)
+			l := ComputeTouch(sz, pref, 16, false)
 			if !l.OK {
 				t.Fatalf("%v: not ok", sz)
 			}
@@ -44,25 +44,69 @@ func TestComputeTouchPartitionsTheWindow(t *testing.T) {
 	}
 }
 
-func TestToolColumnFitsWithoutScrolling(t *testing.T) {
+func TestToolColumnIsOneScrollingColumn(t *testing.T) {
 	for _, sz := range touchSizes {
-		l := ComputeTouch(sz, Auto, 16)
-		rs := l.ToolRects(18)
-		for i, r := range rs {
-			if !r.In(l.Tools) {
-				t.Fatalf("%v: tool %d at %v outside the column %v", sz, i, r, l.Tools)
-			}
-			if r.Dx() < TouchMinCell || r.Dy() < TouchMinCell {
-				t.Fatalf("%v: tool %d is %v", sz, i, r.Size())
-			}
-			for _, o := range rs[:i] {
-				if r.Overlaps(o) {
+		l := ComputeTouch(sz, Auto, 16, false)
+		if l.ToolCols != 1 || l.Tools.Dx() != l.ToolCell || l.ToolCell < 44 {
+			t.Fatalf("%v: %d columns, cell %d, column %v", sz, l.ToolCols, l.ToolCell, l.Tools)
+		}
+		content := l.ToolContent(16)
+		maxOff := ClampOff(1<<20, content, l.Tools.Dy())
+		if maxOff != max(content-l.Tools.Dy(), 0) {
+			t.Fatalf("%v: max scroll %d", sz, maxOff)
+		}
+		// at every offset the cells keep their size and order; at the maximum
+		// the last one is inside the column, at 0 the first one
+		for _, off := range []int{0, maxOff / 2, maxOff} {
+			rs := l.ToolRects(16, off)
+			for i, r := range rs {
+				if r.Dx() < l.ToolCell-2 || r.Dy() < l.ToolCell-2 {
+					t.Fatalf("%v: tool %d is %v", sz, i, r.Size())
+				}
+				if i > 0 && r.Min.Y < rs[i-1].Max.Y {
 					t.Fatalf("%v: tools overlap", sz)
 				}
 			}
 		}
+		if !l.ToolRects(16, 0)[0].In(l.Tools) || !l.ToolRects(16, maxOff)[15].In(l.Tools) {
+			t.Fatalf("%v: the ends of the column are not reachable", sz)
+		}
 		if l.Tools.Min.X != 0 || l.Tools.Max.Y != sz.Y {
 			t.Fatalf("%v: the tool column must touch the left and bottom edges: %v", sz, l.Tools)
+		}
+	}
+}
+
+func TestEnsureVisibleAndClamp(t *testing.T) {
+	if EnsureVisible(0, 500, 548, 300) != 248 || EnsureVisible(400, 100, 148, 300) != 100 || EnsureVisible(50, 100, 148, 300) != 50 {
+		t.Fatal("EnsureVisible")
+	}
+	if ClampOff(-5, 1000, 300) != 0 || ClampOff(900, 1000, 300) != 700 || ClampOff(10, 100, 300) != 0 {
+		t.Fatal("ClampOff")
+	}
+}
+
+func TestMixerPanelIsBoundedAndKeepsTheCanvas(t *testing.T) {
+	for _, sz := range touchSizes {
+		for _, pref := range []Pref{Auto, ForceHorizontal, ForceVertical, ForceCombined} {
+			n := ComputeTouch(sz, pref, 16, false)
+			l := ComputeTouch(sz, pref, 16, true)
+			if l.Dock != n.Dock || l.Panel.Dy() < n.Panel.Dy() && l.Dock == DockBottom {
+				t.Fatalf("%v %v: the mixer panel must not shrink or change side", sz, pref)
+			}
+			if l.Dock == DockBottom {
+				if l.Panel.Dy()*100 > sz.Y*MixerMaxFrac+100 {
+					t.Fatalf("%v %v: the mixer panel takes %d of %d", sz, pref, l.Panel.Dy(), sz.Y)
+				}
+				if l.Panel.Dy() < MixerNeed(l.Panel.Dx()) {
+					t.Fatalf("%v %v: the mixer panel %d is below the need %d", sz, pref, l.Panel.Dy(), MixerNeed(l.Panel.Dx()))
+				}
+			} else if l.Panel.Dy() < MixerNeed(l.Panel.Dx()) {
+				t.Fatalf("%v %v: the side panel %v is too short", sz, pref, l.Panel.Size())
+			}
+			if l.Canvas.Dx() < 150 || l.Canvas.Dy() < 150 || l.Canvas.Overlaps(l.Panel) {
+				t.Fatalf("%v %v: canvas %v beside the mixer panel %v", sz, pref, l.Canvas, l.Panel)
+			}
 		}
 	}
 }

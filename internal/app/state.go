@@ -171,6 +171,10 @@ type vimgState struct {
 	tpage   tPage       // full-page form shown instead of the canvas
 	tpg     [5]int      // current page of each paged list (palette, layers, frames, anims, more)
 	tpgSeen [5]int      // the item the page was last fitted to
+	// scroll offsets (pixels) of the touch tool column and palette row, and the
+	// tool / color (+1) last brought into view
+	toolOff, clrOff   int
+	toolSeen, clrSeen int
 
 	tex vimgTextures
 }
@@ -181,12 +185,11 @@ type vimgState struct {
 type tPage int
 
 const (
-	tpNone    tPage = iota
-	tpColor         // hue ring and saturation/value triangle
-	tpPalette       // the whole palette
-	tpLayer         // layer name, opacity, visibility
-	tpFrame         // frame name
-	tpAnim          // animation form
+	tpNone  tPage = iota
+	tpColor       // the color mixer in the (enlarged) panel; the canvas stays visible
+	tpLayer       // layer name, opacity, visibility
+	tpFrame       // frame name
+	tpAnim        // animation form
 )
 
 type vimgPending struct {

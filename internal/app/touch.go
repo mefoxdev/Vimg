@@ -15,17 +15,18 @@ import (
 	"github.com/mefoxdev/vimg/internal/ui"
 )
 
-// The touch interface: a bar on top, the tools in a permanent column at the
-// left edge, the canvas, and one low tab panel. Nothing scrolls. A list that is
-// longer than the page is split into pages with previous / next buttons, and
-// forms (color mixer, names, animations) are full pages that replace the canvas
-// until they are closed.
+// The touch interface: a bar on top, the tools in a permanent one-column strip
+// at the left edge, the canvas, and one low tab panel. Two things scroll with a
+// finger: the tool column (vertically) and the palette row of the Color tab
+// (horizontally); a drag there never draws and a tap selects. Other lists are
+// split into pages with previous / next buttons. The color mixer is drawn in
+// the panel, which grows while it is open; the canvas stays visible but gets no
+// input. Name and animation forms are full pages that replace the canvas.
 
 const (
-	tgap    = layout.TouchGap
-	tNavW   = 44
-	tActH   = 48
-	tListIx = 2 // index of the first palette entry in the palette list (after Mix and All)
+	tgap  = layout.TouchGap
+	tNavW = 44
+	tActH = 48
 )
 
 // touchTarget is one interactive element of the current touch frame (the tests
@@ -114,16 +115,69 @@ func (s *App) nav(list int, name string, p layout.Pager, page int) {
 	s.ui.Text(mid, fmt.Sprintf("%d/%d", page+1, p.Pages), s.ui.Theme.TextDim)
 }
 
+// scrollIn returns how far (pixels, along one axis) a finger drag or the wheel
+// moves the content of the scrollable region r this frame: positive = the
+// content follows the finger. A touch drag belongs to the region where the
+// finger started; it is consumed (a second region does not see it).
+func (s *App) scrollIn(id string, r image.Rectangle, horizontal bool) int {
+	u := s.ui
+	if !s.tout.Active || s.tout.Multi {
+		s.scrollOwner = ""
+	}
+	if sc := s.tout.Scroll; sc != (image.Point{}) && !s.tout.Multi {
+		// the region where the drag began keeps it, also when the finger leaves
+		if s.scrollOwner != id && (s.scrollOwner != "" || !image.Pt(u.MX, u.MY).Sub(sc).In(r)) {
+			return 0
+		}
+		s.scrollOwner = id
+		s.tout.Scroll = image.Point{}
+		if horizontal {
+			return sc.X
+		}
+		return sc.Y
+	}
+	if s.tout.Active || !u.Hover(r) { // a touch is on the screen: the wheel is not
+		return 0
+	}
+	if horizontal {
+		if u.WheelX != 0 {
+			return int(u.WheelX * 40)
+		}
+		return int(u.Wheel * 40)
+	}
+	return int(u.Wheel * 40)
+}
+
+// scrollBar draws the thin indicator of a scrolled strip.
+func (s *App) scrollBar(track image.Rectangle, off, content int, horizontal bool) {
+	view := track.Dy()
+	if horizontal {
+		view = track.Dx()
+	}
+	if content <= view || view <= 0 {
+		return
+	}
+	th := max(view*view/content, 16)
+	pos := (view - th) * off / max(content-view, 1)
+	r := image.Rect(track.Min.X, track.Min.Y+pos, track.Max.X, track.Min.Y+pos+th)
+	if horizontal {
+		r = image.Rect(track.Min.X+pos, track.Min.Y, track.Min.X+pos+th, track.Max.Y)
+	}
+	col := s.ui.Theme.TextDim
+	s.ui.Emit(func(dst *ebiten.Image) { ui.FillRect(dst, r, col) })
+}
+
 // drawTouchEditor draws the open image in the touch interface.
 func (s *App) drawTouchEditor(size image.Point) {
 	u, v := s.ui, &s.vimg
 	s.targets = s.targets[:0]
 	s.dragAreas = s.dragAreas[:0]
-	tl := layout.ComputeTouch(size, s.pref, int(numVimgTools)+4)
+	mixer := v.tpage == tpColor
+	tl := layout.ComputeTouch(size, s.pref, int(numVimgTools)+4, mixer)
 	s.tl = tl
 	canvas := tl.Canvas
 	if v.tpage != tpNone {
-		canvas = image.Rectangle{} // the canvas is not shown: nothing can start a stroke
+		canvas = image.Rectangle{} // no input to the canvas: nothing can start a stroke
 	}
 	s.lay = layout.Layout{OK: tl.OK, Kind: layout.Choose(size, s.pref), Dock: tl.Dock, Window: tl.Window, Bar: tl.Bar,
 		Canvas: canvas, Tools: tl.Tools, Panel: tl.Panel, TabBar: tl.TabBar, Content: tl.Content}
@@ -132,12 +186,22 @@ func (s *App) drawTouchEditor(size image.Point) {
 	}
 	s.touchBar(tl.Bar)
 	s.touchTools(tl)
-	if v.tpage != tpNone {
+	switch {
+	case mixer:
+		v.cancelDrag()
+		v.gesture = gestBlocked
+		s.toastArea = tl.Canvas
+		u.Fill(tl.Panel, u.Theme.Panel)
+		s.touchMixer(tl.Panel.Inset(4))
+		restore := u.Mute() // the canvas shows the result but gets no input
+		s.vimgCanvas(tl.Canvas)
+		restore()
+	case v.tpage != tpNone:
 		v.cancelDrag()
 		v.gesture = gestBlocked
 		s.toastArea = tl.Page
 		s.touchPage(tl.Page)
-	} else {
+	default:
 		s.toastArea = tl.Canvas
 		s.touchPanel(tl)
 		s.vimgCanvas(tl.Canvas)
@@ -189,17 +253,30 @@ func (s *App) touchBar(r image.Rectangle) {
 	_ = d
 }
 
-// touchTools is the tool column at the left edge.
+// touchTools is the tool column at the left edge. It is one column; when it
+// does not fit it scrolls with a finger, and the current tool is brought into
+// view when it changes.
 func (s *App) touchTools(tl layout.TouchLayout) {
 	u, v := s.ui, &s.vimg
 	u.Fill(tl.Tools, u.Theme.Panel)
 	n := int(numVimgTools) + 4
-	cells := tl.ToolRects(n)
+	view, content := tl.Tools.Dy(), tl.ToolContent(n)
+	if v.toolSeen != int(v.leftTool)+1 {
+		v.toolSeen = int(v.leftTool) + 1
+		v.toolOff = layout.EnsureVisible(v.toolOff, int(v.leftTool)*tl.ToolCell, (int(v.leftTool)+1)*tl.ToolCell, view)
+	}
+	v.toolOff = layout.ClampOff(v.toolOff-s.scrollIn("tools", tl.Tools, false), content, view)
+	cells := tl.ToolRects(n, v.toolOff)
 	icon := func(i int, ic vimgIcon, active, enabled bool, name string) bool {
 		rr := cells[i]
-		s.reg("tool "+name, rr)
-		hover := u.Hover(rr) && enabled
+		clip := rr.Intersect(tl.Tools)
+		if clip.Empty() {
+			return false
+		}
+		s.reg("tool "+name, clip)
+		hover := u.Hover(clip) && enabled
 		u.Emit(func(dst *ebiten.Image) {
+			dst = ui.Sub(dst, clip)
 			fill := u.Theme.Button
 			if hover {
 				fill = u.Theme.ButtonHover
@@ -238,6 +315,7 @@ func (s *App) touchTools(tl layout.TouchLayout) {
 	if icon(i+3, iconCenter, false, true, "center") {
 		v.centerView()
 	}
+	s.scrollBar(image.Rect(tl.Tools.Max.X-3, tl.Tools.Min.Y, tl.Tools.Max.X-1, tl.Tools.Max.Y), v.toolOff, content, false)
 }
 
 // touchPanel draws the tab strip and the current page of the panel.
@@ -268,47 +346,56 @@ func (s *App) touchPanel(tl layout.TouchLayout) {
 
 // ---- color tab ----
 
-// touchColorTab shows the palette: Mix and All first, then the colors, in a
-// grid that fits the page (cells shrink down to 32 before the grid is paged).
+// Palette cells in the Color tab (logical pixels).
+const (
+	clrMin, clrMax, clrGap, clrBar = 28, 36, 2, 4
+	clrMixW                        = 48
+)
+
+// touchColorTab shows Mix (fixed) and the palette as one or two rows of small
+// swatches that scroll sideways with a finger; the current color is scrolled
+// into view when it changes.
 func (s *App) touchColorTab(c image.Rectangle) {
-	v := &s.vimg
+	u, v := s.ui, &s.vimg
 	d := v.ed.Doc
-	n := len(d.Palette) + tListIx
-	p := layout.FitPager(c, n, 32, 48, 2, tNavW)
-	page := v.pageFor(0, v.color+tListIx, p.Pages)
-	if v.tpg[0] < 0 {
-		v.tpg[0] = p.PageOf(v.color + tListIx)
-		page = v.tpg[0]
+	rows := 1
+	if c.Dy()-clrBar >= 2*clrMin+clrGap {
+		rows = 2
 	}
-	s.nav(0, "palette", p, page)
-	u := s.ui
-	for k := 0; k < p.Per; k++ {
-		i := page*p.Per + k
-		if i >= n {
-			break
-		}
-		r := p.Rect(k, 2)
-		switch {
-		case i == 0:
-			if s.tbtn("mix", r, "Mix", true) {
-				v.cancelPicker()
-				v.tpage = tpColor
-			}
-		case i == 1:
-			if s.tbtn("all colors", r, "All", true) {
-				v.tpage = tpPalette
-				v.tpg[0] = -1
-			}
-		default:
-			ci := i - tListIx
-			s.reg(fmt.Sprintf("color %d", ci), r)
-			col, sel := d.Palette[ci], ci == v.color
-			if u.Hover(r) && u.Pressed {
-				v.selectColor(ci)
-			}
-			u.Emit(func(dst *ebiten.Image) { vimgSwatchDraw(dst, r, col, sel) })
-		}
+	cell := min(max((c.Dy()-clrBar-(rows-1)*clrGap)/rows, clrMin), clrMax)
+	gridH := rows*cell + (rows-1)*clrGap
+	mix := image.Rect(c.Min.X, c.Min.Y, c.Min.X+clrMixW, c.Min.Y+gridH)
+	if s.tbtn("mix", mix, "Mix", true) {
+		v.cancelPicker()
+		v.tpage = tpColor
 	}
+	vp := image.Rect(mix.Max.X+tgap, c.Min.Y, c.Max.X, c.Min.Y+gridH)
+	n := len(d.Palette)
+	cols := (n + rows - 1) / rows
+	content := cols*(cell+clrGap) - clrGap
+	if v.clrSeen != v.color+1 {
+		v.clrSeen = v.color + 1
+		x := (v.color / rows) * (cell + clrGap)
+		v.clrOff = layout.EnsureVisible(v.clrOff, x, x+cell, vp.Dx())
+	}
+	zone := image.Rect(vp.Min.X, c.Min.Y, vp.Max.X, c.Max.Y)
+	v.clrOff = layout.ClampOff(v.clrOff-s.scrollIn("colors", zone, true), content, vp.Dx())
+	for ci := 0; ci < n; ci++ {
+		x := vp.Min.X + (ci/rows)*(cell+clrGap) - v.clrOff
+		if x >= vp.Max.X || x+cell <= vp.Min.X {
+			continue
+		}
+		y := c.Min.Y + (ci%rows)*(cell+clrGap)
+		r := image.Rect(x, y, x+cell, y+cell)
+		clip := r.Intersect(vp)
+		s.reg(fmt.Sprintf("color %d", ci), clip)
+		col, sel := d.Palette[ci], ci == v.color
+		if u.Hover(clip) && u.Pressed {
+			v.selectColor(ci)
+		}
+		u.Emit(func(dst *ebiten.Image) { vimgSwatchDraw(ui.Sub(dst, clip), r, col, sel) })
+	}
+	s.scrollBar(image.Rect(vp.Min.X, c.Min.Y+gridH+1, vp.Max.X, c.Min.Y+gridH+3), v.clrOff, content, true)
 }
 
 // ---- generic list page: a row of actions above a paged row of chips ----
@@ -530,10 +617,6 @@ func (s *App) touchPage(r image.Rectangle) {
 	u.Fill(r, u.Theme.Panel)
 	c := r.Inset(8)
 	switch v.tpage {
-	case tpColor:
-		s.touchMixer(c)
-	case tpPalette:
-		s.touchAllColors(c)
 	case tpLayer:
 		s.touchLayerForm(c)
 	case tpFrame:
@@ -547,11 +630,16 @@ func (s *App) touchPage(r image.Rectangle) {
 type formRows struct {
 	c image.Rectangle
 	y int
+	h int // row height; tActH when 0
 }
 
 func (f *formRows) next() image.Rectangle {
-	r := image.Rect(f.c.Min.X, f.y, f.c.Max.X, f.y+tActH)
-	f.y += tActH + tgap
+	h := f.h
+	if h == 0 {
+		h = tActH
+	}
+	r := image.Rect(f.c.Min.X, f.y, f.c.Max.X, f.y+h)
+	f.y += h + tgap
 	return r
 }
 
@@ -559,37 +647,6 @@ func (s *App) done(r image.Rectangle) {
 	if s.tbtn("done", r, "Done", true) {
 		s.vimg.tpage = tpNone
 	}
-}
-
-func (s *App) touchAllColors(c image.Rectangle) {
-	v := &s.vimg
-	d := v.ed.Doc
-	u := s.ui
-	back := image.Rect(c.Min.X, c.Max.Y-tActH, c.Max.X, c.Max.Y)
-	grid := image.Rect(c.Min.X, c.Min.Y, c.Max.X, back.Min.Y-tgap)
-	n := len(d.Palette)
-	p := layout.FitPager(grid, n, 32, 56, 2, tNavW)
-	page := v.pageFor(0, v.color, p.Pages)
-	if v.tpg[0] < 0 {
-		v.tpg[0] = p.PageOf(v.color)
-		page = v.tpg[0]
-	}
-	s.nav(0, "all", p, page)
-	for k := 0; k < p.Per; k++ {
-		i := page*p.Per + k
-		if i >= n {
-			break
-		}
-		r := p.Rect(k, 2)
-		s.reg(fmt.Sprintf("color %d", i), r)
-		col, sel := d.Palette[i], i == v.color
-		if u.Hover(r) && u.Pressed {
-			v.selectColor(i)
-			v.tpage = tpNone
-		}
-		u.Emit(func(dst *ebiten.Image) { vimgSwatchDraw(dst, r, col, sel) })
-	}
-	s.done(back)
 }
 
 func (s *App) touchLayerForm(c image.Rectangle) {
@@ -706,7 +763,7 @@ func (s *App) touchToastRect(h int) (image.Rectangle, bool) {
 	if !s.touchMode || !s.vimg.open() || a.Empty() {
 		return image.Rectangle{}, false
 	}
-	if s.vimg.tpage != tpNone {
+	if s.vimg.tpage != tpNone && s.vimg.tpage != tpColor {
 		return image.Rectangle{}, true // forms hide messages; they show when the form closes
 	}
 	return image.Rect(a.Min.X+6, a.Min.Y+6, a.Max.X-6, a.Min.Y+6+h), true

@@ -67,15 +67,16 @@ type App struct {
 	pref    layout.Pref
 	lay     layout.Layout
 
-	touchMode bool
-	tl        layout.TouchLayout // the touch layout of the last frame
-	targets   []touchTarget      // interactive elements of the last touch frame
-	toastArea image.Rectangle
-	dragAreas []image.Rectangle // touch: widgets that follow a dragging finger like the canvas
-	touch     input.Tracker
-	tout      input.Output
-	pinchBase float64
-	pinchOK   bool
+	touchMode   bool
+	tl          layout.TouchLayout // the touch layout of the last frame
+	targets     []touchTarget      // interactive elements of the last touch frame
+	toastArea   image.Rectangle
+	scrollOwner string            // touch: the scrollable region a finger drag belongs to
+	dragAreas   []image.Rectangle // touch: widgets that follow a dragging finger like the canvas
+	touch       input.Tracker
+	tout        input.Output
+	pinchBase   float64
+	pinchOK     bool
 
 	dlg *dialog
 

@@ -10,17 +10,19 @@ import (
 	"github.com/hajimehoshi/ebiten/v2/vector"
 
 	"github.com/mefoxdev/vimg/internal/editor"
+	"github.com/mefoxdev/vimg/internal/layout"
 	"github.com/mefoxdev/vimg/internal/ui"
 )
 
 // The touch color mixer: a hue ring with the saturation/value triangle inside
 // (the geometry is editor.Wheel), a live preview, the hex field, alpha and the
-// buttons that put the color in the palette. It is a full page: the canvas is
-// hidden while it is open, so a finger on the ring can never draw.
+// buttons that put the color in the palette. It lives in the touch panel, which
+// grows while it is open; the canvas above / beside it stays visible but gets
+// no input, so a finger on the ring can never draw.
 
 // mixerGeom places the wheel and the controls inside the page c.
 func mixerGeom(c image.Rectangle) (wheel editor.Wheel, sq image.Rectangle, controls image.Rectangle, wide bool) {
-	rows := 3*(tActH+tgap) + tgap
+	rows := 3*(layout.MixerRowH+tgap) + tgap
 	wide = c.Dx() > c.Dy()*12/10
 	var d int
 	if wide {
@@ -39,7 +41,7 @@ func mixerGeom(c image.Rectangle) (wheel editor.Wheel, sq image.Rectangle, contr
 
 func (s *App) touchMixer(c image.Rectangle) {
 	u, v := s.ui, &s.vimg
-	w, sq, ctl, wide := mixerGeom(c)
+	w, sq, ctl, _ := mixerGeom(c)
 	s.reg("color wheel", sq)
 	s.dragAreas = append(s.dragAreas, sq)
 
@@ -72,9 +74,9 @@ func (s *App) touchMixer(c image.Rectangle) {
 	u.Emit(func(dst *ebiten.Image) { drawWheel(dst, white, w, h, sat, val, k, u.Theme.Border) })
 
 	// controls
-	f := formRows{c: ctl, y: ctl.Min.Y}
+	f := formRows{c: ctl, y: ctl.Min.Y, h: layout.MixerRowH}
 	r := f.next()
-	sw := image.Rect(r.Min.X, r.Min.Y, r.Min.X+tActH, r.Max.Y)
+	sw := image.Rect(r.Min.X, r.Min.Y, r.Min.X+layout.MixerRowH, r.Max.Y)
 	s.reg("preview", sw)
 	pc := v.picker.RGBA()
 	u.Emit(func(dst *ebiten.Image) { vimgSwatchDraw(dst, sw, pc, false) })
@@ -109,12 +111,7 @@ func (s *App) touchMixer(c image.Rectangle) {
 		ui.StrokeRect(dst, tr, u.Theme.Border)
 	})
 	// buttons: add to the palette, apply to the selected entry, remove, back
-	var bs []image.Rectangle
-	if wide {
-		bs = append(layoutRow(f.next(), 2), layoutRow(f.next(), 2)...)
-	} else {
-		bs = layoutRow(f.next(), 4)
-	}
+	bs := layoutRow(f.next(), 4)
 	if s.tbtn("add color", bs[0], "Add", true) {
 		s.vimgFail(v.commitPicker())
 		v.tpage = tpNone
