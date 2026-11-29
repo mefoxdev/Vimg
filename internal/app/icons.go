@@ -154,20 +154,6 @@ func buildIcon(i vimgIcon) *iconPainter {
 		p.line(0, 7, 2, 9)
 		p.line(13, 7, 11, 5)
 		p.line(13, 7, 11, 9)
-	case vimgIcon(toolPan):
-		p.rect(3, 7, 10, 12, true)
-		p.rect(3, 3, 4, 7, true)
-		p.rect(5, 1, 6, 7, true)
-		p.rect(7, 1, 8, 7, true)
-		p.rect(9, 3, 10, 7, true)
-		p.rect(0, 7, 2, 8, true)
-	case vimgIcon(toolZoom):
-		p.oval(1, 1, 9, 9, false)
-		p.oval(2, 2, 8, 8, false)
-		p.line(8, 8, 12, 12)
-		p.line(9, 8, 12, 11)
-		p.line(5, 3, 5, 7)
-		p.line(3, 5, 7, 5)
 	case iconClearSel:
 		p.dashedRect(1, 1, 12, 12)
 		p.line(4, 4, 9, 9)

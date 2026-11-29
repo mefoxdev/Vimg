@@ -229,16 +229,12 @@ func vimgToolKey(k ebiten.Key) (vimgTool, bool) {
 		return toolWand, true
 	case ebiten.KeyM:
 		return toolMoveSel, true
-	case ebiten.KeyH:
-		return toolPan, true
-	case ebiten.KeyZ:
-		return toolZoom, true
 	}
 	return 0, false
 }
 
 var vimgToolKeyList = []ebiten.Key{ebiten.KeyP, ebiten.KeyE, ebiten.KeyF, ebiten.KeyI, ebiten.KeyL, ebiten.KeyR,
-	ebiten.KeyO, ebiten.KeyS, ebiten.KeyW, ebiten.KeyM, ebiten.KeyH, ebiten.KeyZ}
+	ebiten.KeyO, ebiten.KeyS, ebiten.KeyW, ebiten.KeyM}
 
 // toolKeyPressed assigns the left-button tool if a tool key was just pressed.
 func toolKeyPressed(v *vimgState) bool {

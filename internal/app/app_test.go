@@ -638,12 +638,6 @@ func TestNavigation(t *testing.T) {
 	if v.panX != -10 || v.ed.Hist.Len() != 0 {
 		t.Fatalf("space pan %v", v.panX)
 	}
-	// the pan tool
-	v.centerView()
-	p.frame(image.Pt(0, 0), nil, nil)
-	v.assignTool(0, toolPan)
-	p.drag(0, [2]int{4, 4}, [2]int{4, 4})
-	v.assignTool(0, toolPencil)
 	// wheel: inverted by default, plain with the setting off
 	v.centerView()
 	p.frame(image.Pt(0, 0), nil, nil)
@@ -661,20 +655,6 @@ func TestNavigation(t *testing.T) {
 	p.frame(p.at(1, 1), nil, nil, pin{ctrl: true, sy: 40})
 	if !approx(v.zoom, z*vimgWheelZoom) {
 		t.Fatalf("ctrl+wheel zoom %v", v.zoom)
-	}
-	// the zoom tool: click +1, Shift+click -1
-	v.assignTool(0, toolZoom)
-	p.frame(p.at(0, 0), []int{0}, nil)
-	p.frame(p.at(0, 0), nil, []int{0})
-	p.frame(p.at(0, 0), nil, nil)
-	if !approx(v.zoom, z*vimgWheelZoom*vimgZoomStep) {
-		t.Fatalf("zoom tool %v", v.zoom)
-	}
-	p.frame(p.at(0, 0), []int{0}, nil, pin{shift: true})
-	p.frame(p.at(0, 0), nil, []int{0})
-	p.frame(p.at(0, 0), nil, nil)
-	if !approx(v.zoom, z*vimgWheelZoom) {
-		t.Fatalf("shift zoom tool %v", v.zoom)
 	}
 	v.setZoom(1000)
 	if v.zoom != vimgMaxZoom {
@@ -823,8 +803,8 @@ func TestIconsExistAndDiffer(t *testing.T) {
 		}
 		seen[p.px] = i
 	}
-	if int(numVimgIcons) != 18 {
-		t.Fatalf("%d icons: 14 tools + clear, crop, fill shapes, center", numVimgIcons)
+	if int(numVimgIcons) != 16 {
+		t.Fatalf("%d icons: 12 tools + clear, crop, fill shapes, center", numVimgIcons)
 	}
 }
 
@@ -973,12 +953,27 @@ func TestAnimSelectionFollowsEdits(t *testing.T) {
 	}
 }
 
+func TestAssignToolRejectsRemovedTools(t *testing.T) {
+	p := newPad(t, 8, 8)
+	v := p.v()
+	v.assignTool(0, numVimgTools)
+	v.assignTool(1, numVimgTools+1)
+	if v.leftTool != toolPencil || v.rightTool != toolEraser {
+		t.Fatalf("old Pan/Zoom ids: %v %v", v.leftTool, v.rightTool)
+	}
+}
+
 func TestToolKeys(t *testing.T) {
 	for k, want := range map[ebiten.Key]vimgTool{ebiten.KeyP: toolPencil, ebiten.KeyE: toolEraser, ebiten.KeyF: toolFill,
 		ebiten.KeyL: toolLine, ebiten.KeyR: toolRect, ebiten.KeyI: toolPick, ebiten.KeyM: toolMoveSel, ebiten.KeyO: toolEllipse,
-		ebiten.KeyS: toolSelRect, ebiten.KeyW: toolWand, ebiten.KeyH: toolPan, ebiten.KeyZ: toolZoom} {
+		ebiten.KeyS: toolSelRect, ebiten.KeyW: toolWand} {
 		if got, ok := vimgToolKey(k); !ok || got != want {
 			t.Errorf("key %v: %v %v", k, got, ok)
+		}
+	}
+	for _, k := range []ebiten.Key{ebiten.KeyQ, ebiten.KeyH, ebiten.KeyZ} {
+		if _, ok := vimgToolKey(k); ok {
+			t.Fatalf("%v is not a tool", k)
 		}
 	}
 	if _, ok := vimgToolKey(ebiten.KeyQ); ok {

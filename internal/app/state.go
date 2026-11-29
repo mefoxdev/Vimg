@@ -42,15 +42,13 @@ const (
 	toolWand
 	toolSelColor
 	toolMoveSel
-	toolPan
-	toolZoom
 	numVimgTools
 )
 
 var vimgToolNames = [numVimgTools]string{
 	"Pencil", "Eraser", "Fill", "Eyedropper", "Line", "Rectangle", "Ellipse",
 	"Select: rectangle", "Select: ellipse", "Magic wand", "Select: by color index",
-	"Move selection", "Pan", "Zoom",
+	"Move selection",
 }
 
 var vimgToolHints = [numVimgTools]string{
@@ -66,8 +64,6 @@ var vimgToolHints = [numVimgTools]string{
 	"Selects the connected area of one color index.",
 	"All pixels of one color index on the layer, connected or not.",
 	"Drag the selection; it is clipped by the image edges.",
-	"Drag the canvas. Also: middle button, or Space + left button.",
-	"Click: +1; Shift + click: -1.",
 }
 
 func (t vimgTool) isShape() bool { return t == toolLine || t == toolRect || t == toolEllipse }
@@ -611,6 +607,12 @@ func (v *vimgState) tool(button int) vimgTool {
 
 func (v *vimgState) assignTool(button int, t vimgTool) {
 	v.cancelDrag()
+	if t < 0 || t >= numVimgTools { // e.g. the removed Pan/Zoom ids from an old value
+		t = toolPencil
+		if button != 0 {
+			t = toolEraser
+		}
+	}
 	if button == 0 {
 		v.leftTool = t
 	} else {
@@ -695,7 +697,7 @@ func (s *App) canvasStep(view image.Rectangle, in vimgPointer, blocked bool) {
 				t = v.leftTool // a touch screen has one tool
 			}
 			switch {
-			case b == 2 || (b == 0 && in.Space) || (b < 2 && t == toolPan):
+			case b == 2 || (b == 0 && in.Space):
 				v.gesture, v.gestButton = gestPan, b
 			default:
 				if x, y, ok := v.pixelAt(rect, in.Pos); ok {
@@ -747,13 +749,6 @@ func (s *App) startDrag(button int, t vimgTool, x, y int, in vimgPointer) {
 		if i, ok := v.ed.Pick(v.frame, v.layer, x, y); ok {
 			v.selectColor(i)
 		}
-		v.drag = nil
-	case toolZoom:
-		f := vimgZoomStep
-		if in.Shift {
-			f = 1 / vimgZoomStep
-		}
-		v.zoomAt(v.zoom*f, in.Pos, v.view)
 		v.drag = nil
 	case toolPencil, toolEraser, toolLine, toolRect, toolEllipse:
 		st, err := v.ed.BeginStroke(v.frame, v.layer, v.sel)

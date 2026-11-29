@@ -11,7 +11,7 @@ var touchSizes = []image.Point{{360, 640}, {360, 800}, {400, 800}, {800, 360}, {
 func TestComputeTouchPartitionsTheWindow(t *testing.T) {
 	for _, sz := range touchSizes {
 		for _, pref := range []Pref{Auto, ForceHorizontal, ForceVertical, ForceCombined} {
-			l := ComputeTouch(sz, pref, 18)
+			l := ComputeTouch(sz, pref, 16)
 			if !l.OK {
 				t.Fatalf("%v: not ok", sz)
 			}
@@ -46,7 +46,7 @@ func TestComputeTouchPartitionsTheWindow(t *testing.T) {
 
 func TestToolColumnFitsWithoutScrolling(t *testing.T) {
 	for _, sz := range touchSizes {
-		l := ComputeTouch(sz, Auto, 18)
+		l := ComputeTouch(sz, Auto, 16)
 		rs := l.ToolRects(18)
 		for i, r := range rs {
 			if !r.In(l.Tools) {
