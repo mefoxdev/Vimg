@@ -11,8 +11,12 @@
 //     If it moves farther it scrolls what is under it and never clicks.
 //   - A second finger turns the gesture into a pan / zoom of the canvas. A
 //     stroke that the first finger had begun is cancelled (Cancel is set once).
-//     The gesture lasts until every finger is up, so lifting one finger of two
-//     does not start drawing with the other.
+//     The gesture is driven by one pair of fingers (by ID; a third finger is
+//     ignored). When a finger of the pair lifts, the gesture is locked: the
+//     remaining finger neither pans nor draws, and the view stays as it is
+//     until all fingers are up or a new pair forms (the survivor and another
+//     finger). A new pair takes over without any jump: the reference points
+//     are recomputed from the current positions and the pinch scale carries on.
 package input
 
 import (
@@ -79,9 +83,13 @@ type Tracker struct {
 	tapPend bool // a UI tap waits to be delivered as a release frame
 	tapPos  image.Point
 
+	// two-finger gesture: the pair that drives it, and the last values (kept
+	// so that a broken pair holds the view still and a new pair continues
+	// from them without a jump)
+	ids        [2]int
 	prevCenter image.Point
 	dist0      float64
-	ids        [2]int
+	lastDist   float64
 }
 
 // Update processes the touches of this frame. onCanvas says whether a point
@@ -110,29 +118,12 @@ func (t *Tracker) Update(ts []Touch, onCanvasAt func(image.Point) bool) Output {
 		t.mode = idle
 		t.moved = false
 		return o
-	case len(ts) >= 2:
-		a, b := ts[0], ts[1]
-		center := a.Pos.Add(b.Pos).Div(2)
-		dist := dist(a.Pos, b.Pos)
-		if t.mode != multi {
-			o.Cancel = t.mode == onCanvas
-			o.Start = true
-			t.mode = multi
-			t.dist0 = max(dist, 1)
-			t.prevCenter = center
-		}
-		o.Multi, o.Center, o.Dist0, o.Dist = true, center, t.dist0, dist
-		o.Pan = center.Sub(t.prevCenter)
-		t.prevCenter = center
-		return o
+	case len(ts) >= 2 || t.mode == multi:
+		return t.multiFrame(ts)
 	}
 	// exactly one finger
 	f := ts[0]
 	switch t.mode {
-	case multi:
-		// fingers are being lifted: stay quiet until all are up
-		o.Multi = true
-		return o
 	case idle:
 		t.id, t.start, t.last, t.moved = f.ID, f.Pos, f.Pos, false
 		if onCanvasAt != nil && onCanvasAt(f.Pos) {
@@ -171,4 +162,97 @@ func ZoomFor(base int, scale float64, lo, hi int) int {
 	}
 	z := int(float64(base)*scale + 0.5)
 	return min(max(z, lo), hi)
+}
+
+// multiFrame handles a frame of the two-finger gesture (or of its remains).
+func (t *Tracker) multiFrame(ts []Touch) Output {
+	var o Output
+	if len(ts) == 0 {
+		t.mode, t.moved = idle, false
+		return o
+	}
+	find := func(id int) (Touch, bool) {
+		for _, f := range ts {
+			if f.ID == id {
+				return f, true
+			}
+		}
+		return Touch{}, false
+	}
+	var a, b Touch
+	var okA, okB bool
+	first := t.mode != multi
+	if first {
+		// the finger that was already down (if any) plus the first other one
+		if t.mode == onCanvas || t.mode == onUI {
+			a, okA = find(t.id)
+		}
+		for _, f := range ts {
+			if okA && f.ID == a.ID {
+				continue
+			}
+			if !okA {
+				a, okA = f, true
+			} else {
+				b, okB = f, true
+				break
+			}
+		}
+		o.Cancel = t.mode == onCanvas
+		o.Start = true
+		t.mode = multi
+		center := a.Pos.Add(b.Pos).Div(2)
+		t.dist0 = max(dist(a.Pos, b.Pos), 1)
+		t.lastDist = dist(a.Pos, b.Pos)
+		t.prevCenter = center
+		t.ids = [2]int{a.ID, b.ID}
+		o.Multi, o.Center, o.Dist0, o.Dist = true, center, t.dist0, t.lastDist
+		return o
+	}
+	a, okA = find(t.ids[0])
+	b, okB = find(t.ids[1])
+	if !(okA && okB) {
+		// The pair is incomplete. A survivor plus another finger make a new
+		// pair; otherwise the gesture is locked.
+		var s0 Touch
+		var have bool
+		if okA {
+			s0, have = a, true
+		} else if okB {
+			s0, have = b, true
+		}
+		var other Touch
+		var haveOther bool
+		for _, f := range ts {
+			if have && f.ID == s0.ID {
+				continue
+			}
+			if !have {
+				s0, have = f, true
+				continue
+			}
+			other, haveOther = f, true
+			break
+		}
+		if !(have && haveOther) {
+			o.Multi, o.Center, o.Dist0, o.Dist = true, t.prevCenter, t.dist0, t.lastDist
+			return o
+		}
+		// new pair: keep the scale and the centre as they are now
+		scale := t.lastDist / t.dist0
+		a, b = s0, other
+		t.ids = [2]int{a.ID, b.ID}
+		d := dist(a.Pos, b.Pos)
+		t.dist0 = max(d/max(scale, 1e-6), 1)
+		t.lastDist = d
+		t.prevCenter = a.Pos.Add(b.Pos).Div(2)
+		o.Multi, o.Center, o.Dist0, o.Dist = true, t.prevCenter, t.dist0, d
+		return o
+	}
+	center := a.Pos.Add(b.Pos).Div(2)
+	d := dist(a.Pos, b.Pos)
+	o.Multi, o.Center, o.Dist0, o.Dist = true, center, t.dist0, d
+	o.Pan = center.Sub(t.prevCenter)
+	t.prevCenter, t.lastDist = center, d
+	return o
 }

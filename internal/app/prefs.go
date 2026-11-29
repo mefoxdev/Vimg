@@ -25,7 +25,7 @@ func loadVimgPrefs(path string) vimgPrefs {
 		return p
 	}
 	data, err := os.ReadFile(path)
-	if err != nil || len(data) > 4096 || json.Unmarshal(data, &p) != nil {
+	if err != nil || len(data) > 64<<10 || json.Unmarshal(data, &p) != nil {
 		return vimgPrefs{}
 	}
 	return p

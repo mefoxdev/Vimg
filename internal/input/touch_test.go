@@ -153,3 +153,147 @@ func TestZoomFor(t *testing.T) {
 		}
 	}
 }
+
+// pair starts a two-finger gesture on the canvas and returns the tracker.
+func pairStart(t *testing.T) (*Tracker, Output) {
+	t.Helper()
+	tr := &Tracker{}
+	tr.Update([]Touch{tch(1, 150, 200)}, canvas)
+	o := tr.Update([]Touch{tch(1, 150, 200), tch(2, 250, 200)}, canvas)
+	if !o.Multi || !o.Start || !o.Cancel || o.Center != pt(200, 200) {
+		t.Fatalf("start %+v", o)
+	}
+	return tr, o
+}
+
+func TestPartialLiftLocksTheGesture(t *testing.T) {
+	tr, _ := pairStart(t)
+	o := tr.Update([]Touch{tch(1, 160, 200), tch(2, 260, 200)}, canvas)
+	if o.Pan != pt(10, 0) {
+		t.Fatalf("pan %+v", o)
+	}
+	// finger 1 lifts first; finger 2 keeps moving far away
+	for _, x := range []int{270, 300, 400, 500} {
+		o = tr.Update([]Touch{tch(2, x, 220)}, canvas)
+		if !o.Multi || o.Pan != (image.Point{}) || o.Scale() != 1 || o.Down || o.Pressed || o.Active || o.Cancel || o.Start {
+			t.Fatalf("locked frame %+v", o)
+		}
+		if o.Center != pt(210, 200) {
+			t.Fatalf("centre must hold: %+v", o)
+		}
+	}
+	o = tr.Update(nil, canvas)
+	if o.Released || o.Active || o.Multi {
+		t.Fatalf("lifting the survivor must do nothing: %+v", o)
+	}
+	// and a fresh single touch draws again
+	o = tr.Update([]Touch{tch(3, 150, 150)}, canvas)
+	if !o.Pressed {
+		t.Fatalf("a fresh touch must draw: %+v", o)
+	}
+}
+
+func TestScaleHeldWhenLocked(t *testing.T) {
+	tr, _ := pairStart(t)
+	o := tr.Update([]Touch{tch(1, 100, 200), tch(2, 300, 200)}, canvas)
+	if o.Scale() != 2 {
+		t.Fatalf("scale %v", o.Scale())
+	}
+	o = tr.Update([]Touch{tch(1, 100, 200)}, canvas)
+	if o.Scale() != 2 || o.Pan != (image.Point{}) {
+		t.Fatalf("locked scale %+v", o)
+	}
+}
+
+func TestNewPairContinuesWithoutAJump(t *testing.T) {
+	tr, _ := pairStart(t)
+	tr.Update([]Touch{tch(1, 100, 200), tch(2, 300, 200)}, canvas) // scale 2
+	tr.Update([]Touch{tch(2, 300, 200)}, canvas)                   // locked
+	// a new finger joins the survivor far away: no pan, same scale
+	o := tr.Update([]Touch{tch(2, 300, 200), tch(3, 300, 280)}, canvas)
+	if !o.Multi || o.Pan != (image.Point{}) || o.Scale() != 2 || o.Start {
+		t.Fatalf("new pair jumped: %+v", o)
+	}
+	// from there the pair moves normally
+	o = tr.Update([]Touch{tch(2, 305, 200), tch(3, 305, 280)}, canvas)
+	if o.Pan != pt(5, 0) || o.Scale() != 2 {
+		t.Fatalf("new pair move %+v", o)
+	}
+	o = tr.Update([]Touch{tch(2, 305, 200), tch(3, 305, 360)}, canvas) // spread x2
+	if o.Scale() != 4 {
+		t.Fatalf("pinch on the new pair %v", o.Scale())
+	}
+}
+
+func TestThirdFingerIsIgnoredAndLiftingItDoesNotJump(t *testing.T) {
+	tr, _ := pairStart(t)
+	o := tr.Update([]Touch{tch(1, 150, 200), tch(2, 250, 200), tch(3, 20, 20)}, canvas)
+	if o.Pan != (image.Point{}) || o.Scale() != 1 {
+		t.Fatalf("third finger down %+v", o)
+	}
+	o = tr.Update([]Touch{tch(3, 30, 40), tch(2, 250, 200), tch(1, 150, 200)}, canvas) // order changed
+	if o.Pan != (image.Point{}) || o.Scale() != 1 {
+		t.Fatalf("reordered %+v", o)
+	}
+	o = tr.Update([]Touch{tch(1, 155, 200), tch(2, 255, 200)}, canvas) // third lifted
+	if o.Pan != pt(5, 0) || o.Scale() != 1 {
+		t.Fatalf("third finger up %+v", o)
+	}
+}
+
+func TestPairChangeWithThreeFingers(t *testing.T) {
+	tr, _ := pairStart(t)
+	tr.Update([]Touch{tch(1, 150, 200), tch(2, 250, 200), tch(3, 200, 300)}, canvas)
+	// finger 1 lifts, 2 and 3 remain: they become the pair, no jump
+	o := tr.Update([]Touch{tch(2, 250, 200), tch(3, 200, 300)}, canvas)
+	if o.Pan != (image.Point{}) || o.Scale() != 1 || o.Cancel {
+		t.Fatalf("pair change %+v", o)
+	}
+	o = tr.Update([]Touch{tch(2, 260, 210), tch(3, 210, 310)}, canvas)
+	if o.Pan != pt(10, 10) || o.Scale() != 1 {
+		t.Fatalf("after the change %+v", o)
+	}
+}
+
+func TestFingersSwapOrderDoesNotMove(t *testing.T) {
+	tr, _ := pairStart(t)
+	o := tr.Update([]Touch{tch(2, 250, 200), tch(1, 150, 200)}, canvas)
+	if o.Pan != (image.Point{}) || o.Scale() != 1 {
+		t.Fatalf("%+v", o)
+	}
+}
+
+func TestQuickSecondTapLeavesNoStroke(t *testing.T) {
+	var tr Tracker
+	tr.Update([]Touch{tch(1, 150, 200)}, canvas)
+	// a second finger touches for a single frame
+	o := tr.Update([]Touch{tch(1, 152, 200), tch(2, 250, 200)}, canvas)
+	if !o.Cancel {
+		t.Fatalf("%+v", o)
+	}
+	o = tr.Update([]Touch{tch(1, 160, 200)}, canvas)
+	if o.Down || o.Pressed || o.Pan != (image.Point{}) || !o.Multi {
+		t.Fatalf("first finger must stay quiet: %+v", o)
+	}
+	o = tr.Update(nil, canvas)
+	if o.Released || o.Active {
+		t.Fatalf("%+v", o)
+	}
+}
+
+func TestTwoFingersOnUIThenLiftingOneStaysQuiet(t *testing.T) {
+	var tr Tracker
+	tr.Update([]Touch{tch(1, 20, 20)}, canvas)
+	o := tr.Update([]Touch{tch(1, 20, 20), tch(2, 40, 20)}, canvas)
+	if !o.Multi || o.Cancel {
+		t.Fatalf("%+v", o)
+	}
+	o = tr.Update([]Touch{tch(2, 40, 90)}, canvas)
+	if o.Scroll != (image.Point{}) || o.Pressed || o.Down {
+		t.Fatalf("%+v", o)
+	}
+	tr.Update(nil, canvas)
+	if o = tr.Update(nil, canvas); o.Pressed || o.Active {
+		t.Fatalf("no tap after a gesture: %+v", o)
+	}
+}

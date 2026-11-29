@@ -76,6 +76,8 @@ type vimgPrefs struct {
 	// Layout is the layout preference ("auto", "horizontal", "vertical",
 	// "combined"); empty means auto.
 	Layout string `json:"layout,omitempty"`
+	// Recent lists the files used last, newest first.
+	Recent []string `json:"recent,omitempty"`
 }
 
 type vimgGesture int
@@ -596,6 +598,9 @@ func (s *App) canvasStep(view image.Rectangle, in vimgPointer, blocked bool) {
 				continue
 			}
 			t := v.tool(b)
+			if s.touchMode {
+				t = v.leftTool // a touch screen has one tool
+			}
 			switch {
 			case b == 2 || (b == 0 && in.Space) || (b < 2 && t == toolPan):
 				v.gesture, v.gestButton = gestPan, b

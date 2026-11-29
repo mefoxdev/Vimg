@@ -55,8 +55,11 @@ type App struct {
 	pinchBase int
 	pinchOK   bool
 
-	dlg  *dialog
-	quit bool
+	dlg *dialog
+
+	recent    []string // recent files shown on the touch start page
+	recentAge int
+	quit      bool
 
 	lastTitle string
 	verbose   bool // log messages to stderr (the real app, not tests)

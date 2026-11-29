@@ -167,6 +167,7 @@ func (s *App) openVimg(file string) bool {
 		s.vimg = newVimgState(file, "", d, &old)
 		s.vimg.focus = true
 		s.dir = filepath.Dir(file)
+		s.noteRecent(file)
 	})
 }
 
@@ -258,6 +259,7 @@ func (s *App) saveTo(file string) bool {
 	v.path, v.suggest = file, ""
 	s.dir = filepath.Dir(file)
 	v.ed.Hist.MarkSaved()
+	s.noteRecent(file)
 	s.Logf("Saved %s (%d KB)", name, (len(data)+1023)/1024)
 	return true
 }

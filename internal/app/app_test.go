@@ -1575,3 +1575,320 @@ func TestDialogOpenedDuringFrame(t *testing.T) {
 		t.Fatal("no click opened a dialog: the test does not exercise the case")
 	}
 }
+
+// clickAt sends a one-frame left click at p, then frames without input.
+func clickAt(s *App, p image.Point) {
+	s.ui.Clear()
+	s.ui.MX, s.ui.MY, s.ui.Pressed, s.ui.Down = p.X, p.Y, true, true
+	s.frame()
+}
+
+func idleFrames(s *App, n int) {
+	for i := 0; i < n; i++ {
+		s.ui.Clear()
+		s.frame()
+	}
+}
+
+// menuButton is the centre of the bar's Menu button (the leftmost of the four
+// buttons of the compact bar: Menu, Save, Undo, Redo).
+func menuButton(s *App) image.Point {
+	bar := s.lay.Bar
+	return image.Pt(bar.Max.X-6-(48+4)-(48+4)-(52+4)-56/2, bar.Min.Y+bar.Dy()/2)
+}
+
+func TestMenuStaysOpenAfterTheClickThatOpenedIt(t *testing.T) {
+	s := newUIApp(t, image.Pt(360, 800))
+	openNew(t, s, 16, 16)
+	idleFrames(s, 2)
+	p := menuButton(s)
+	clickAt(s, p)
+	if s.dlg == nil || s.dlg.kind != dlgMenu {
+		t.Fatal("the click did not open the menu")
+	}
+	idleFrames(s, 5)
+	if s.dlg == nil {
+		t.Fatal("the menu closed by itself")
+	}
+	// a click outside the menu closes it
+	clickAt(s, image.Pt(2, s.h-2))
+	idleFrames(s, 2)
+	if s.dlg != nil {
+		t.Fatal("a click outside must close the menu")
+	}
+}
+
+func TestPartialTwoFingerLiftKeepsTheCamera(t *testing.T) {
+	s := newUIApp(t, image.Pt(360, 800))
+	openNew(t, s, 16, 16)
+	v := &s.vimg
+	v.zoom = 8
+	step := func(ts ...input.Touch) {
+		s.ui.Clear()
+		s.handleTouches(ts)
+		s.frame()
+	}
+	step()
+	c := s.lay.Canvas
+	mid := c.Min.Add(c.Size().Div(2))
+	a, b := mid.Sub(image.Pt(40, 0)), mid.Add(image.Pt(40, 0))
+	step(input.Touch{ID: 1, Pos: a})
+	step(input.Touch{ID: 1, Pos: a}, input.Touch{ID: 2, Pos: b})
+	step(input.Touch{ID: 1, Pos: a.Add(image.Pt(0, 6))}, input.Touch{ID: 2, Pos: b.Add(image.Pt(0, 6))})
+	px, py, zoom := v.panX, v.panY, v.zoom
+	hist := v.ed.Hist.CanUndo()
+	// finger 1 lifts first; finger 2 wanders toward the corner of the canvas
+	for _, p := range []image.Point{b, b.Add(image.Pt(30, 30)), c.Max.Sub(image.Pt(3, 3)), c.Min.Add(image.Pt(3, 3))} {
+		step(input.Touch{ID: 2, Pos: p})
+		if v.panX != px || v.panY != py || v.zoom != zoom {
+			t.Fatalf("camera moved: pan %d,%d zoom %d", v.panX, v.panY, v.zoom)
+		}
+		if v.drag != nil || v.gesture == gestPaint {
+			t.Fatal("the remaining finger drew")
+		}
+	}
+	step()
+	step()
+	if v.panX != px || v.panY != py || v.zoom != zoom || v.ed.Hist.CanUndo() != hist {
+		t.Fatal("lifting the last finger changed the camera or left a stroke")
+	}
+	setMetrics(false)
+}
+
+func TestTouchModeHasOnlyTheLeftTool(t *testing.T) {
+	for _, touch := range []bool{false, true} {
+		s := newUIApp(t, image.Pt(360, 800))
+		s.touchMode = touch
+		setMetrics(touch)
+		openNew(t, s, 16, 16)
+		v := &s.vimg
+		v.zoom = 8
+		v.color = pxRed
+		idleFrames(s, 2)
+		// right tool is the eraser by default; right button over the canvas
+		c := s.lay.Canvas
+		r := v.canvasRect(c)
+		p := image.Pt(r.Min.X+3*v.zoom+2, r.Min.Y+3*v.zoom+2)
+		// first draw red with the left button
+		s.ui.Clear()
+		s.ui.MX, s.ui.MY, s.ui.Pressed, s.ui.Down = p.X, p.Y, true, true
+		s.frame()
+		s.ui.Clear()
+		s.ui.MX, s.ui.MY, s.ui.Released = p.X, p.Y, true
+		s.frame()
+		if v.ed.Doc.At(v.frame, v.layer, 3, 3) != pxRed {
+			t.Fatalf("touch=%v: left did not draw", touch)
+		}
+		// the right button: erases on the desktop, nothing in touch mode
+		s.ui.Clear()
+		s.ui.MX, s.ui.MY, s.ui.RightPressed, s.ui.RightDown = p.X, p.Y, true, true
+		s.frame()
+		s.ui.Clear()
+		s.ui.MX, s.ui.MY, s.ui.RightReleased = p.X, p.Y, true
+		s.frame()
+		erased := v.ed.Doc.At(v.frame, v.layer, 3, 3) != pxRed
+		if erased == touch {
+			t.Fatalf("touch=%v: right button erased=%v", touch, erased)
+		}
+		// right-click on a tool icon does not assign the right tool in touch mode
+		rt := v.rightTool
+		changed := false
+		for y := s.lay.Panel.Min.Y; y < s.lay.Panel.Max.Y; y += 6 {
+			for x := s.lay.Panel.Min.X; x < s.lay.Panel.Max.X; x += 6 {
+				s.ui.Clear()
+				s.ui.MX, s.ui.MY, s.ui.RightPressed = x, y, true
+				s.frame()
+				changed = changed || v.rightTool != rt
+			}
+		}
+		if touch == changed {
+			t.Fatalf("touch=%v: right tool changed=%v", touch, changed)
+		}
+		setMetrics(false)
+	}
+}
+
+// newTouchApp is a touch-mode app of the given size (a phone) with the prefs
+// kept in the app's folder.
+func newTouchApp(t *testing.T, size image.Point, prefs string) *App {
+	t.Helper()
+	dir := t.TempDir()
+	s := New(Options{Dir: dir, Touch: true, PrefsFile: prefs})
+	s.ui = ui.New()
+	s.w, s.h = size.X, size.Y
+	t.Cleanup(func() { setMetrics(false) })
+	idleFrames(s, 2)
+	return s
+}
+
+// clickUntil clicks a grid of points of the window until ok reports true.
+func clickUntil(t *testing.T, s *App, y0 int, what string, ok func() bool) {
+	t.Helper()
+	for y := y0; y < s.h; y += 6 {
+		for x := 4; x < s.w; x += 8 {
+			clickAt(s, image.Pt(x, y))
+			idleFrames(s, 1)
+			if ok() {
+				return
+			}
+		}
+	}
+	t.Fatalf("no click reached: %s", what)
+}
+
+func TestTouchStartPageAndDialogsAreFullScreenPages(t *testing.T) {
+	s := newTouchApp(t, image.Pt(360, 800), "")
+	if !s.touchMode || vimgBtnH != 36 {
+		t.Fatal("touch metrics expected")
+	}
+	// Open leads to a browser page whose Back button returns to the start page
+	clickAt(s, image.Pt(90, 90)) // the Open button of the start page
+	if s.dlg == nil || s.dlg.kind != dlgOpen {
+		t.Fatal("Open did not open the browser page")
+	}
+	idleFrames(s, 3)
+	if s.dlg == nil {
+		t.Fatal("the page closed by itself")
+	}
+	body, _ := s.pageHead(image.Rect(0, 0, s.w, s.h), "x", "Back")
+	if body.Dx() != s.w {
+		t.Fatalf("a page must span the screen: %v", body)
+	}
+	clickAt(s, image.Pt(30, 26)) // Back
+	idleFrames(s, 1)
+	if s.dlg != nil {
+		t.Fatal("Back must close the page")
+	}
+	// New: a click outside fields does not close it; Create makes the image
+	s.dlg = nil
+	clickAt(s, image.Pt(270, 90)) // New
+	if s.dlg == nil || s.dlg.kind != dlgNew {
+		t.Fatal("New did not open")
+	}
+	idleFrames(s, 3)
+	if s.dlg == nil {
+		t.Fatal("New page closed by itself")
+	}
+	clickUntil(t, s, 130, "Create", func() bool { return s.vimg.open() })
+	if s.dlg != nil || s.vimg.ed.Doc.W != s.vimg.ed.Doc.H {
+		t.Fatalf("create: dlg=%v", s.dlg)
+	}
+	// Menu: opens on the Menu button, stays, taps outside controls do not close
+	// it (only Back does)
+	idleFrames(s, 2)
+	clickAt(s, menuButton(s))
+	if s.dlg == nil || s.dlg.kind != dlgMenu {
+		t.Fatal("Menu did not open")
+	}
+	idleFrames(s, 4)
+	if s.dlg == nil {
+		t.Fatal("Menu closed by itself")
+	}
+	clickAt(s, image.Pt(s.w-3, s.h-3))
+	idleFrames(s, 1)
+	if s.dlg == nil {
+		t.Fatal("a tap beside the items must not close the menu page")
+	}
+	clickAt(s, image.Pt(30, 26))
+	idleFrames(s, 1)
+	if s.dlg != nil {
+		t.Fatal("Back must close the menu")
+	}
+	// Save As is a page too
+	s.askSaveAs(nil)
+	idleFrames(s, 2)
+	clickAt(s, image.Pt(30, 26))
+	idleFrames(s, 1)
+	if s.dlg != nil {
+		t.Fatal("Back must close Save As")
+	}
+}
+
+func TestTouchPagesFitEverySize(t *testing.T) {
+	for _, sz := range []image.Point{{360, 800}, {800, 360}, {320, 320}, {1280, 800}} {
+		s := newTouchApp(t, sz, "")
+		openNew(t, s, 8, 8)
+		for _, k := range []dialogKind{dlgMenu, dlgNew, dlgOpen, dlgSaveAs} {
+			s.dlg = &dialog{kind: k}
+			s.dlg.setDir(s.dir)
+			idleFrames(s, 2)
+		}
+		s.vimg.pending = &vimgPending{what: "closing", run: func() {}}
+		s.dlg = nil
+		idleFrames(s, 2)
+		s.vimg.pending = nil
+		idleFrames(s, 1)
+	}
+}
+
+func TestTouchQuestionIsAPage(t *testing.T) {
+	s := newTouchApp(t, image.Pt(360, 800), "")
+	v := openNew(t, s, 8, 8)
+	ran := false
+	st, err := v.ed.BeginStroke(0, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Fill(0, 0, pxRed)
+	st.Commit()
+	idleFrames(s, 1)
+	if !v.dirty() {
+		t.Fatal("not dirty")
+	}
+	if s.vimgGuard("closing", func() { ran = true }) {
+		t.Fatal("must ask")
+	}
+	idleFrames(s, 3)
+	if v.pending == nil {
+		t.Fatal("the question went away by itself")
+	}
+	// Cancel is the third big button
+	clickAt(s, image.Pt(180, 270))
+	idleFrames(s, 1)
+	if v.pending != nil || ran {
+		t.Fatal("Cancel must drop the question without running")
+	}
+	s.vimgGuard("closing", func() { ran = true })
+	idleFrames(s, 1)
+	clickAt(s, image.Pt(180, 210)) // Discard
+	idleFrames(s, 1)
+	if v.pending != nil || !ran {
+		t.Fatal("Discard must run the action")
+	}
+}
+
+func TestTouchStartPageListsRecentFiles(t *testing.T) {
+	prefs := filepath.Join(t.TempDir(), "p.json")
+	s := newTouchApp(t, image.Pt(360, 800), prefs)
+	openNew(t, s, 8, 8)
+	if !saveIn(t, s, "robot.vimg") {
+		t.Fatal("save")
+	}
+	file := filepath.Join(s.dir, "robot.vimg")
+	if got := loadVimgPrefs(prefs).Recent; len(got) != 1 || got[0] != file {
+		t.Fatalf("recent %v", got)
+	}
+	// a fresh start shows it and a tap opens it
+	s2 := New(Options{Dir: s.dir, Touch: true, PrefsFile: prefs})
+	s2.ui = ui.New()
+	s2.w, s2.h = 360, 800
+	idleFrames(s2, 2)
+	if len(s2.recent) != 1 {
+		t.Fatalf("recent shown: %v", s2.recent)
+	}
+	clickUntil(t, s2, 130, "recent file", func() bool { return s2.vimg.open() })
+	if s2.vimg.path != file {
+		t.Fatalf("opened %q", s2.vimg.path)
+	}
+	// deleted files are not offered; the list is capped
+	os.Remove(file)
+	for i := 0; i < 12; i++ {
+		s2.noteRecent(filepath.Join(s.dir, "x"+string(rune('a'+i))+".vimg"))
+	}
+	if n := len(s2.vimgPrefs.Recent); n != maxRecent {
+		t.Fatalf("recent kept %d", n)
+	}
+	if n := len(s2.recentFiles()); n != 0 {
+		t.Fatalf("missing files listed: %d", n)
+	}
+}

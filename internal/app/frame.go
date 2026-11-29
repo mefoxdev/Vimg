@@ -30,6 +30,7 @@ func (s *App) frame() {
 	}
 	s.globalKeys()
 	var restore func()
+	wasOpen := s.dlg != nil
 	if s.dlg != nil {
 		restore = u.Mute() // the dialog takes all input
 	}
@@ -43,6 +44,11 @@ func (s *App) frame() {
 		restore()
 	}
 	if s.dlg != nil {
+		if !wasOpen {
+			// the click that opened the dialog is spent: the dialog must not
+			// see it as a click outside itself and close at once
+			u.Pressed, u.RightPressed = false, false
+		}
 		s.drawDialog(l.Window)
 	}
 }
@@ -63,6 +69,13 @@ func (s *App) drawEditor(l layout.Layout) {
 		v.playStep(min(dt, 250))
 	}
 	v.tip = ""
+	if v.pending != nil && s.touchMode && s.dlg == nil {
+		// touch: the question is a page of its own, the editor is not shown
+		v.cancelDrag()
+		v.gesture = gestBlocked
+		s.drawAskPage(l.Window)
+		return
+	}
 	if v.pending != nil {
 		s.vimgAsk(l.Bar)
 		// While the question is open nothing else reacts: the tools, the
@@ -179,6 +192,14 @@ func (s *App) drawBar(r image.Rectangle) {
 
 func (s *App) drawEmpty(win image.Rectangle) {
 	u, v := s.ui, &s.vimg
+	if s.touchMode {
+		// touch: a full-screen start page instead of a window
+		if v.newW == "" {
+			v.newW, v.newH = "32", "32"
+		}
+		s.drawStartPage(win)
+		return
+	}
 	b := box(win, 420, 270)
 	body := u.Panel(b, "Vimg")
 	y := body.Min.Y + 10

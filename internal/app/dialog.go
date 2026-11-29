@@ -144,7 +144,9 @@ func (s *App) drawDialog(win image.Rectangle) {
 		return
 	}
 	u := s.ui
-	u.Fill(win, color.RGBA{0, 0, 0, 150})
+	if !s.touchMode {
+		u.Fill(win, color.RGBA{0, 0, 0, 150})
+	}
 	switch d.kind {
 	case dlgMenu:
 		s.drawMenu(win)
@@ -173,6 +175,9 @@ func (s *App) closeDialog() { s.dlg = nil }
 func (s *App) drawMenu(win image.Rectangle) {
 	u, v := s.ui, &s.vimg
 	rowH := vimgBtnH + 8
+	if s.touchMode {
+		rowH = max(min(dlgBtnH()+8, (win.Dy()-pageHeadH()-16)/7-4), vimgBtnH)
+	}
 	items := []struct {
 		label string
 		on    bool
@@ -188,7 +193,10 @@ func (s *App) drawMenu(win image.Rectangle) {
 		{"Layout: " + s.pref.String() + " (tap to change)", false, s.cycleLayout, true},
 	}
 	b := box(win, 340, 44+len(items)*(rowH+4)+8)
-	body := u.Panel(b, "Menu")
+	body, back := s.dialogFrame(win, b, "Menu")
+	if back {
+		return
+	}
 	y := body.Min.Y + 6
 	close := true
 	for _, it := range items {
@@ -209,7 +217,7 @@ func (s *App) drawMenu(win image.Rectangle) {
 			close = closeFirst
 		}
 	}
-	if u.Pressed && !u.Hover(b) && close {
+	if !s.touchMode && u.Pressed && !u.Hover(b) && close {
 		s.closeDialog()
 	}
 	if s.escape() {
@@ -224,27 +232,34 @@ var newPresets = []int{16, 32, 64, 128}
 func (s *App) drawNew(win image.Rectangle) {
 	u, v := s.ui, &s.vimg
 	b := box(win, 360, 230)
-	body := u.Panel(b, "New image")
+	body, back := s.dialogFrame(win, b, "New image")
+	if back {
+		return
+	}
+	fieldH, btnH, fieldW := vimgFieldH, vimgBtnH, 64
+	if s.touchMode {
+		fieldH, btnH, fieldW = dlgBtnH(), dlgBtnH(), 96
+	}
 	y := body.Min.Y + 10
 	row := func(h int) image.Rectangle {
 		r := image.Rect(body.Min.X+10, y, body.Max.X-10, y+h)
 		y += h + 8
 		return r
 	}
-	r := row(vimgFieldH)
+	r := row(fieldH)
 	x := r.Min.X
 	u.Text(image.Rect(x, r.Min.Y, x+54, r.Max.Y), "Size", u.Theme.Text)
 	x += 58
-	if t, ok := u.Field("vimg.newW", image.Rect(x, r.Min.Y, x+64, r.Max.Y), v.newW, true); ok {
+	if t, ok := u.Field("vimg.newW", image.Rect(x, r.Min.Y, x+fieldW, r.Max.Y), v.newW, true); ok {
 		v.newW = t
 	}
-	x += 68
+	x += fieldW + 4
 	u.Text(image.Rect(x, r.Min.Y, x+14, r.Max.Y), "×", u.Theme.TextDim)
 	x += 18
-	if t, ok := u.Field("vimg.newH", image.Rect(x, r.Min.Y, x+64, r.Max.Y), v.newH, true); ok {
+	if t, ok := u.Field("vimg.newH", image.Rect(x, r.Min.Y, x+fieldW, r.Max.Y), v.newH, true); ok {
 		v.newH = t
 	}
-	r = row(vimgBtnH)
+	r = row(btnH)
 	pw := (r.Dx() - 3*6) / len(newPresets)
 	for i, n := range newPresets {
 		pr := image.Rect(r.Min.X+i*(pw+6), r.Min.Y, r.Min.X+i*(pw+6)+pw, r.Max.Y)
@@ -253,7 +268,7 @@ func (s *App) drawNew(win image.Rectangle) {
 		}
 	}
 	u.Text(row(ui.LineHeight), fmt.Sprintf("1..%d per side, at most %d pixels in all.", vimg.MaxSide, vimg.MaxPixels), u.Theme.TextDim)
-	r = row(vimgBtnH + 4)
+	r = row(btnH + 4)
 	half := (r.Dx() - 8) / 2
 	if u.Button(image.Rect(r.Min.X, r.Min.Y, r.Min.X+half, r.Max.Y), "Create", true) {
 		w, err1 := strconv.Atoi(strings.TrimSpace(v.newW))
@@ -291,11 +306,17 @@ func (s *App) drawBrowser(win image.Rectangle) {
 		title = "Save as"
 	}
 	b := box(win, 560, 520)
-	body := u.Panel(b, title)
+	body, back := s.dialogFrame(win, b, title)
+	if back {
+		return
+	}
 	y := body.Min.Y + 6
 
 	// path line with the Up button
 	rowH := vimgBtnH
+	if s.touchMode {
+		rowH = dlgBtnH()
+	}
 	up := image.Rect(body.Min.X+8, y, body.Min.X+8+52, y+rowH)
 	if u.Button(up, "Up", filepath.Dir(d.dir) != d.dir) {
 		d.setDir(filepath.Dir(d.dir))
@@ -365,6 +386,9 @@ func (s *App) drawEntries(list image.Rectangle) {
 	u := s.ui
 	d := s.dlg
 	rowH := vimgBtnH + 6
+	if s.touchMode {
+		rowH = dlgBtnH() + 4
+	}
 	content := len(d.entries) * rowH
 	if u.Hover(list) && u.Wheel != 0 {
 		d.scroll -= int(u.Wheel * 40)

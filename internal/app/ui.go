@@ -394,14 +394,20 @@ func (s *App) vimgTools(r image.Rectangle) {
 			continue
 		}
 		l, rt := v.leftTool == t, v.rightTool == t
-		icon(rr, vimgIcon(t), l || rt, true, l, rt)
+		tip := vimgToolNames[t] + ": " + vimgToolHints[t]
+		if s.touchMode {
+			// fingers have one tool: no right tool, no button markers
+			icon(rr, vimgIcon(t), l, true, false, false)
+		} else {
+			icon(rr, vimgIcon(t), l || rt, true, l, rt)
+			tip += " (left click: left button, right click: right button)"
+		}
 		if u.Hover(rr) {
-			tip := vimgToolNames[t] + ": " + vimgToolHints[t] + " (left click: left button, right click: right button)"
 			v.tip = tip
 			if u.Pressed {
 				v.assignTool(0, t)
 			}
-			if u.RightPressed {
+			if u.RightPressed && !s.touchMode {
 				v.assignTool(1, t)
 			}
 		}
@@ -589,6 +595,10 @@ func (s *App) vimgCanvas(c image.Rectangle) {
 		Delta:    image.Pt(u.DX, u.DY), Space: u.Space, Shift: u.Shift,
 		Ctrl:    ebiten.IsKeyPressed(ebiten.KeyControl),
 		ScrollX: wx * vimgScrollPx, ScrollY: wy * vimgScrollPx,
+	}
+	if s.touchMode { // no right or middle button on a touch screen
+		in.Down[1], in.Pressed[1], in.Released[1] = false, false, false
+		in.Down[2], in.Pressed[2], in.Released[2] = false, false, false
 	}
 	if !hover { // only a scroll over the canvas belongs to it
 		in.ScrollX, in.ScrollY = 0, 0
