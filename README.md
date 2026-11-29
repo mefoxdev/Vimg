@@ -46,6 +46,16 @@ See [docs/BUILD.md](docs/BUILD.md): `build/linux.sh`, `build/windows.sh`,
 `build/android.sh` (the Android section lists the toolchain and
 environment variables; text fields use the Android on-screen keyboard).
 
+
+## Installer (Dopler)
+
+`go run ./cmd/build -format dop -installer` packs Vimg with
+[Dopler](https://github.com/mefoxdev/dopler-installer) into `out/`: a `.dop` package
+and a self-extracting `vimg-<version>-<os>-<arch>-setup` (`.exe` on Windows) for
+linux and windows, amd64 and arm64. Pick targets with `-t linux/amd64`, add
+`-format appimage,dop` for a Linux AppImage. The version comes from `git describe`
+(override with `VERSION=1.2.3`). The Android APK is built by `build/android.sh`.
+
 ## License
 
 GPL-3.0, see [LICENSE](LICENSE).

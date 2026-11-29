@@ -22,3 +22,7 @@ local.properties
 .vscode/
 *.swp
 *.orig
+
+# Dopler build output
+/out/
+/.dopler/
