@@ -476,8 +476,22 @@ func TestTouchActionsThatChangeTheListsDoNotLeaveStaleState(t *testing.T) {
 	}
 }
 
-// dragTouch moves one finger from a to b in steps and lifts it.
+// dragTouch moves one finger from a to b in steps, lifts it, and waits until
+// the content has stopped coasting.
 func dragTouch(s *App, a, b image.Point, steps int) {
+	flingTouch(s, a, b, steps)
+	settle(s)
+}
+
+// settle runs idle frames until no strip is coasting.
+func settle(s *App) {
+	for i := 0; i < 1000 && (s.vimg.toolScr.Moving() || s.vimg.clrScr.Moving()); i++ {
+		idleFrames(s, 1)
+	}
+}
+
+// flingTouch is a drag without the wait: the strip may still be coasting.
+func flingTouch(s *App, a, b image.Point, steps int) {
 	step := func(ts ...input.Touch) { s.ui.Clear(); s.handleTouches(ts); s.frame() }
 	step(input.Touch{ID: 1, Pos: a})
 	for i := 1; i <= steps; i++ {
@@ -510,12 +524,12 @@ func TestTouchPaletteRowScrollsSideways(t *testing.T) {
 			t.Fatalf("%v: %d of %d colors visible, color 0 %v", sz, len(first), len(v.ed.Doc.Palette), ok)
 		}
 		before := append([]byte(nil), v.ed.Doc.Frames[0].Layers[0].Pix...)
-		hist, col, off := v.ed.Hist.Len(), v.color, v.clrOff
+		hist, col, off := v.ed.Hist.Len(), v.color, int(v.clrScr.Off)
 		// a drag to the left scrolls the row and selects nothing
 		from := center(first[1])
 		dragTouch(s, from, from.Sub(image.Pt(150, 0)), 10)
-		if v.color != col || v.clrOff <= off || v.ed.Hist.Len() != hist || string(v.ed.Doc.Frames[0].Layers[0].Pix) != string(before) {
-			t.Fatalf("%v: drag: color %d->%d, offset %d->%d", sz, col, v.color, off, v.clrOff)
+		if v.color != col || int(v.clrScr.Off) <= off || v.ed.Hist.Len() != hist || string(v.ed.Doc.Frames[0].Layers[0].Pix) != string(before) {
+			t.Fatalf("%v: drag: color %d->%d, offset %d->%d", sz, col, v.color, off, int(v.clrScr.Off))
 		}
 		if _, ok := colorTargets(s)[0]; ok {
 			t.Fatalf("%v: color 0 is still visible after scrolling", sz)
@@ -537,8 +551,8 @@ func TestTouchPaletteRowScrollsSideways(t *testing.T) {
 		}
 		// dragging right comes back; far past the end stops at the last color
 		dragTouch(s, center(r), center(r).Add(image.Pt(5000, 0)), 20)
-		if v.clrOff != 0 {
-			t.Fatalf("%v: offset %d after dragging back", sz, v.clrOff)
+		if int(v.clrScr.Off) != 0 {
+			t.Fatalf("%v: offset %d after dragging back", sz, int(v.clrScr.Off))
 		}
 		for i := 0; i < 80; i++ {
 			dragTouch(s, image.Pt(s.tl.Content.Max.X-20, s.tl.Content.Min.Y+30), image.Pt(s.tl.Content.Min.X+80, s.tl.Content.Min.Y+30), 3)
@@ -592,7 +606,7 @@ func TestTouchToolColumnScrollsAndKeepsTheToolVisible(t *testing.T) {
 		}
 		rs := toolRects()
 		if _, ok := rs["tool center"]; !ok {
-			t.Fatalf("%v: the last button is not reachable (offset %d)", sz, v.toolOff)
+			t.Fatalf("%v: the last button is not reachable (offset %d)", sz, int(v.toolScr.Off))
 		}
 		if _, ok := rs["tool "+vimgToolNames[toolPencil]]; ok && s.tl.ToolContent(16) > col.Dy() {
 			if r := rs["tool "+vimgToolNames[toolPencil]]; r.Dy() >= layout.TouchTarget-2 {
@@ -603,8 +617,8 @@ func TestTouchToolColumnScrollsAndKeepsTheToolVisible(t *testing.T) {
 		for i := 0; i < 4; i++ {
 			dragTouch(s, image.Pt(col.Min.X+20, col.Min.Y+20), image.Pt(col.Min.X+20, col.Max.Y-30), 6)
 		}
-		if v.toolOff != 0 {
-			t.Fatalf("%v: offset %d after dragging back", sz, v.toolOff)
+		if int(v.toolScr.Off) != 0 {
+			t.Fatalf("%v: offset %d after dragging back", sz, int(v.toolScr.Off))
 		}
 		tap(s, center(find(t, s, "tool "+vimgToolNames[toolEllipse])))
 		if _, ok := toolRects()["tool "+vimgToolNames[toolEllipse]]; !ok || v.leftTool != toolEllipse {
@@ -649,5 +663,213 @@ func TestTouchMixerCanvasGetsNoInputAndHexIsVisible(t *testing.T) {
 		if !hex.In(s.tl.Panel) || hex.Dy() < 44 {
 			t.Fatalf("%v: the hex field %v is outside the panel %v", sz, hex, s.tl.Panel)
 		}
+	}
+}
+
+// tapFor holds one finger at p (with a small jitter) for n frames, lifts it,
+// and runs the frames after the lift like the real loop does.
+func tapFor(s *App, p image.Point, n int, jitter int) {
+	step := func(ts ...input.Touch) { s.ui.Clear(); s.handleTouches(ts); s.frame() }
+	for i := 0; i < n; i++ {
+		q := p
+		if jitter > 0 && i%2 == 1 {
+			q = p.Add(image.Pt(jitter, -jitter))
+		}
+		step(input.Touch{ID: 1, Pos: q})
+	}
+	step()
+	step()
+	step()
+}
+
+func TestTouchTapsWorkOnTheFirstTapAtAnyDuration(t *testing.T) {
+	for _, sz := range touchSizes {
+		for n := 1; n <= 20; n++ {
+			for _, jit := range []int{0, 3, 8, 11} {
+				s := newTouchEditor(t, sz, layout.Auto, true)
+				v := &s.vimg
+				what := fmt.Sprintf("%v frames=%d jitter=%d", sz, n, jit)
+				// a tool
+				tapFor(s, center(find(t, s, "tool "+vimgToolNames[toolLine])), n, jit)
+				if v.leftTool != toolLine {
+					t.Fatalf("%s: tool tap ignored (tool %v)", what, v.leftTool)
+				}
+				// a palette color
+				v.ttab = layout.TTColor
+				idleFrames(s, 2)
+				cs := colorTargets(s)
+				want := 5
+				r, ok := cs[want]
+				if !ok {
+					t.Fatalf("%s: color 5 not visible", what)
+				}
+				tapFor(s, center(r), n, jit)
+				if v.color != want {
+					t.Fatalf("%s: color tap ignored (%d)", what, v.color)
+				}
+				// a tab
+				tapFor(s, center(find(t, s, "tab Layers")), n, jit)
+				if v.ttab != layout.TTLayers {
+					t.Fatalf("%s: tab tap ignored", what)
+				}
+				// top bar: undo needs history; Menu opens a dialog
+				tapFor(s, center(find(t, s, "menu")), n, jit)
+				if s.dlg == nil {
+					t.Fatalf("%s: Menu tap ignored", what)
+				}
+			}
+		}
+	}
+}
+
+func canvasState(s *App) string {
+	v := &s.vimg
+	return fmt.Sprint(v.panX, v.panY, v.zoom, v.ed.Hist.Len(), string(v.ed.Doc.Frames[0].Layers[0].Pix))
+}
+
+// A drag belongs to the region where it began: running into the end of the
+// list, leaving the region or going over the canvas never moves the canvas.
+func TestTouchScrollDoesNotChainToTheCanvas(t *testing.T) {
+	for _, sz := range touchSizes {
+		s := newTouchEditor(t, sz, layout.Auto, true)
+		v := &s.vimg
+		v.ttab = layout.TTColor
+		idleFrames(s, 2)
+		before := canvasState(s)
+		col, c := s.tl.Tools, s.tl.Canvas
+		cc := s.tl.Content
+		// the tool column: far down, up, off to the side and over the canvas
+		for _, to := range []image.Point{
+			{col.Min.X + 20, col.Min.Y - 3000}, {col.Min.X + 20, col.Max.Y + 3000},
+			{c.Max.X - 10, c.Min.Y + 30}, c.Min.Add(c.Size().Div(2)),
+		} {
+			from := image.Pt(col.Min.X+20, col.Min.Y+col.Dy()/2)
+			dragTouch(s, from, to, 25)
+			if got := canvasState(s); got != before {
+				t.Fatalf("%v: a tool column drag to %v moved the canvas", sz, to)
+			}
+		}
+		// the palette row: past both ends, out of the panel and over the canvas
+		y := cc.Min.Y + 30
+		for _, to := range []image.Point{{cc.Min.X - 600, y}, {cc.Max.X + 600, y}, {cc.Min.X + 150, c.Min.Y + 40}, {cc.Min.X + 150, c.Max.Y - 40}} {
+			from := image.Pt(cc.Max.X-30, y)
+			for i := 0; i < 3; i++ {
+				dragTouch(s, from, to, 25)
+			}
+			if got := canvasState(s); got != before {
+				t.Fatalf("%v: a palette drag to %v moved the canvas", sz, to)
+			}
+		}
+		if v.color != 1 {
+			t.Fatalf("%v: a drag selected color %d", sz, v.color)
+		}
+	}
+}
+
+func TestTouchPaletteScrollGainAndFling(t *testing.T) {
+	s := newTouchEditor(t, image.Pt(360, 800), layout.Auto, true)
+	v := &s.vimg
+	v.ttab = layout.TTColor
+	v.selectColor(0)
+	idleFrames(s, 2)
+	cc := s.tl.Content
+	y := cc.Min.Y + 30
+	from := image.Pt(cc.Max.X-20, y)
+	// slow drag: 3 px per frame (180 px/s): while the finger is down the content
+	// moves 2x the finger (the first Slop pixels only decide that it is a drag)
+	step := func(ts ...input.Touch) { s.ui.Clear(); s.handleTouches(ts); s.frame() }
+	for i := 0; i <= 20; i++ {
+		step(input.Touch{ID: 1, Pos: from.Sub(image.Pt(3*i, 0))})
+	}
+	moved := v.clrScr.Off
+	if moved < 2*(60-input.Slop-3) || moved > 2*60+1 {
+		t.Fatalf("slow drag of 60 moved the palette by %v (want about 2x)", moved)
+	}
+	step()
+	settle(s)
+	// a fast flick coasts after the finger is up, then stops
+	v.clrScr.Set(0, 1e9)
+	flingTouch(s, from, from.Sub(image.Pt(150, 0)), 4)
+	at := v.clrScr.Off
+	if !v.clrScr.Moving() {
+		t.Fatal("a fast flick must coast")
+	}
+	idleFrames(s, 10)
+	if v.clrScr.Off <= at {
+		t.Fatal("no coasting")
+	}
+	// a tap on the moving strip stops it and selects nothing ...
+	colorBefore := v.color
+	var r image.Rectangle
+	for _, rr := range colorTargets(s) {
+		if rr.Dx() >= clrMin {
+			r = rr
+			break
+		}
+	}
+	tapFor(s, center(r), 2, 0)
+	if v.clrScr.Moving() || v.color != colorBefore {
+		t.Fatalf("tap on a coasting strip: moving %v, color %d -> %d", v.clrScr.Moving(), colorBefore, v.color)
+	}
+	// ... the next tap selects
+	stopped := v.clrScr.Off
+	idleFrames(s, 5)
+	if v.clrScr.Off != stopped {
+		t.Fatal("the strip moved after it was stopped")
+	}
+	k := -1
+	for i, rr := range colorTargets(s) {
+		if rr.Dx() >= clrMin {
+			k, r = i, rr
+			break
+		}
+	}
+	tapFor(s, center(r), 2, 0)
+	if v.color != k {
+		t.Fatalf("tap on a still strip: wanted %d got %d", k, v.color)
+	}
+}
+
+func TestTouchToolColumnCoastsAndStopsAtTheEnd(t *testing.T) {
+	s := newTouchEditor(t, image.Pt(360, 640), layout.Auto, false)
+	v := &s.vimg
+	col := s.tl.Tools
+	from := image.Pt(col.Min.X+20, col.Max.Y-40)
+	flingTouch(s, from, from.Sub(image.Pt(0, 90)), 3)
+	if !v.toolScr.Moving() {
+		t.Fatal("no fling")
+	}
+	settle(s)
+	maxOff := float64(s.tl.ToolContent(int(numVimgTools)+4) - col.Dy())
+	if v.toolScr.Off != maxOff {
+		t.Fatalf("the fling stops at the end: %v of %v", v.toolScr.Off, maxOff)
+	}
+	// 1:1 for slow drags: finger 100 px (beyond the slop), column 100-ish
+	v.toolScr.Set(0, maxOff)
+	from = image.Pt(col.Min.X+20, col.Min.Y+20)
+	flingTouch(s, from, from.Add(image.Pt(0, 0)), 1)
+	settle(s)
+	flingTouch(s, image.Pt(col.Min.X+20, col.Max.Y-40), image.Pt(col.Min.X+20, col.Max.Y-40-80), 40)
+	settle(s)
+	if v.toolScr.Off < 60 || v.toolScr.Off > 100 {
+		t.Fatalf("a slow drag of 80 moved the tools by %v", v.toolScr.Off)
+	}
+}
+
+func TestTouchSelectionInViewDoesNotFightTheFling(t *testing.T) {
+	s := newTouchEditor(t, image.Pt(360, 640), layout.Auto, false)
+	v := &s.vimg
+	col := s.tl.Tools
+	from := image.Pt(col.Min.X+20, col.Max.Y-40)
+	flingTouch(s, from, from.Sub(image.Pt(0, 300)), 5)
+	v.assignTool(0, toolEraser) // the key: brings the eraser into view
+	idleFrames(s, 1)
+	if v.toolScr.Moving() {
+		t.Fatal("the jump must stop the coasting")
+	}
+	off := v.toolScr.Off
+	idleFrames(s, 30)
+	if v.toolScr.Off != off || off != 48 {
+		t.Fatalf("offset %v -> %v", off, v.toolScr.Off)
 	}
 }

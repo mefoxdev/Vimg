@@ -30,8 +30,11 @@ type Touch struct {
 	Pos image.Point
 }
 
-// Slop is how far (in pixels) a finger may move and still be a tap.
-const Slop = 10
+// Slop is how far (in logical pixels, about dp) a finger may move and still be
+// a tap. A real fingertip wobbles by several millimetres while it taps, so this
+// is generous (16 is about 14 dp, 2 mm shy of a centimetre on a phone); a
+// smaller value made taps turn into scrolls and "not register".
+const Slop = 16
 
 // Output is the result of one frame.
 type Output struct {
@@ -42,6 +45,14 @@ type Output struct {
 	Down     bool // pressed (the left button of a mouse)
 	Pressed  bool // went down this frame
 	Released bool // went up this frame
+
+	// Origin is where the current one-finger gesture that started outside the
+	// canvas began (valid while OnUI); Begin is true on its first frame. A
+	// scrolling region belongs to the touch whose Origin lies in it, for the
+	// whole touch, wherever the finger goes.
+	OnUI   bool
+	Begin  bool
+	Origin image.Point
 
 	// Scroll is the finger movement that scrolls panels this frame (positive
 	// follows the finger: drag down = positive Y).
@@ -132,6 +143,7 @@ func (t *Tracker) Update(ts []Touch, onCanvasAt func(image.Point) bool) Output {
 		} else {
 			t.mode = onUI
 			o.Active, o.Pos = true, f.Pos // hover only
+			o.OnUI, o.Begin, o.Origin = true, true, f.Pos
 		}
 	case onCanvas:
 		t.last = f.Pos
@@ -145,6 +157,7 @@ func (t *Tracker) Update(ts []Touch, onCanvasAt func(image.Point) bool) Output {
 		}
 		t.last = f.Pos
 		o.Active, o.Pos = true, f.Pos
+		o.OnUI, o.Origin = true, t.start
 	}
 	return o
 }

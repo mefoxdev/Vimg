@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/mefoxdev/vimg/internal/editor"
+	"github.com/mefoxdev/vimg/internal/input"
 	"github.com/mefoxdev/vimg/internal/layout"
 )
 
@@ -173,7 +174,7 @@ type vimgState struct {
 	tpgSeen [5]int      // the item the page was last fitted to
 	// scroll offsets (pixels) of the touch tool column and palette row, and the
 	// tool / color (+1) last brought into view
-	toolOff, clrOff   int
+	toolScr, clrScr   input.Scroller
 	toolSeen, clrSeen int
 
 	tex vimgTextures

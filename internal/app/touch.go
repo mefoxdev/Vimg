@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/hajimehoshi/ebiten/v2"
 
 	"github.com/mefoxdev/vide-formats/vimg"
+	"github.com/mefoxdev/vimg/internal/input"
 	"github.com/mefoxdev/vimg/internal/layout"
 	"github.com/mefoxdev/vimg/internal/ui"
 )
@@ -115,38 +117,73 @@ func (s *App) nav(list int, name string, p layout.Pager, page int) {
 	s.ui.Text(mid, fmt.Sprintf("%d/%d", page+1, p.Pages), s.ui.Theme.TextDim)
 }
 
-// scrollIn returns how far (pixels, along one axis) a finger drag or the wheel
-// moves the content of the scrollable region r this frame: positive = the
-// content follows the finger. A touch drag belongs to the region where the
-// finger started; it is consumed (a second region does not see it).
-func (s *App) scrollIn(id string, r image.Rectangle, horizontal bool) int {
-	u := s.ui
-	if !s.tout.Active || s.tout.Multi {
-		s.scrollOwner = ""
+// Scrolling parameters. Colors: the content moves twice as far as the finger
+// and up to three times faster again when the finger is quick. The tool
+// column moves 1:1 (a precise column: a tool is hit where the finger sees
+// it) but coasts the same way, with the same code.
+var (
+	colorScroll = input.ScrollParams{Base: 2, Accel: 2}
+	toolScroll  = input.ScrollParams{Base: 1, Accel: 0}
+)
+
+// frameDT is the length of this frame in seconds (1/60 unless the loop
+// measured it).
+func (s *App) frameDT() float64 {
+	if s.dt <= 0 {
+		return 1.0 / 60
 	}
-	if sc := s.tout.Scroll; sc != (image.Point{}) && !s.tout.Multi {
-		// the region where the drag began keeps it, also when the finger leaves
-		if s.scrollOwner != id && (s.scrollOwner != "" || !image.Pt(u.MX, u.MY).Sub(sc).In(r)) {
-			return 0
-		}
-		s.scrollOwner = id
-		s.tout.Scroll = image.Point{}
-		if horizontal {
-			return sc.X
-		}
-		return sc.Y
-	}
-	if s.tout.Active || !u.Hover(r) { // a touch is on the screen: the wheel is not
-		return 0
-	}
-	if horizontal {
-		if u.WheelX != 0 {
-			return int(u.WheelX * 40)
-		}
-		return int(u.Wheel * 40)
-	}
-	return int(u.Wheel * 40)
+	return s.dt
 }
+
+// scrollStep runs one scrolling region for this frame: it starts, drags,
+// releases (fling) and coasts the scroller, and reports the offset to use.
+//
+// A drag belongs to the region where the touch began (Origin), for the whole
+// touch: reaching the end of the content or leaving the region does not pass
+// the movement on to anything else. A touch that begins on a coasting region
+// stops it, and the tap that ends such a touch selects nothing (s.swallow).
+func (s *App) scrollStep(id string, scr *input.Scroller, p input.ScrollParams, r image.Rectangle, horizontal bool, maxOff int) int {
+	u, o := s.ui, s.tout
+	mx := float64(max(maxOff, 0))
+	dt := s.frameDT()
+	owner := o.Active && o.OnUI && !o.Multi && o.Origin.In(r)
+	if owner && o.Begin {
+		s.swallow = ""
+		if scr.Stop() {
+			s.swallow = id
+		}
+	}
+	if owner {
+		if sc := o.Scroll; sc != (image.Point{}) {
+			d := sc.Y
+			if horizontal {
+				d = sc.X
+			}
+			scr.Drag(float64(d), dt, s.tclock, mx, p)
+			s.tout.Scroll = image.Point{}
+		}
+	} else if scr.Dragging() {
+		scr.Release(s.tclock) // the finger lifted (or a second one came)
+	}
+	if !owner && !scr.Dragging() {
+		scr.Tick(dt, mx)
+	}
+	scr.Clamp(mx)
+	if !o.Active && u.Hover(r) { // the mouse wheel; not while a finger is down
+		w := u.Wheel
+		if horizontal && u.WheelX != 0 {
+			w = u.WheelX
+		}
+		if w != 0 {
+			scr.Nudge(-w*40, mx)
+		}
+	}
+	return int(math.Round(scr.Off))
+}
+
+// tapOK reports whether a tap in region id may select something: not when
+// that tap only stopped a coasting strip.
+func (s *App) tapOK(id string) bool { return s.swallow != id }
 
 // scrollBar draws the thin indicator of a scrolled strip.
 func (s *App) scrollBar(track image.Rectangle, off, content int, horizontal bool) {
@@ -172,6 +209,7 @@ func (s *App) drawTouchEditor(size image.Point) {
 	u, v := s.ui, &s.vimg
 	s.targets = s.targets[:0]
 	s.dragAreas = s.dragAreas[:0]
+	s.tclock += s.frameDT()
 	mixer := v.tpage == tpColor
 	tl := layout.ComputeTouch(size, s.pref, int(numVimgTools)+4, mixer)
 	s.tl = tl
@@ -194,7 +232,7 @@ func (s *App) drawTouchEditor(size image.Point) {
 		u.Fill(tl.Panel, u.Theme.Panel)
 		s.touchMixer(tl.Panel.Inset(4))
 		restore := u.Mute() // the canvas shows the result but gets no input
-		s.vimgCanvas(tl.Canvas)
+		s.touchCanvas(tl.Canvas)
 		restore()
 	case v.tpage != tpNone:
 		v.cancelDrag()
@@ -204,11 +242,24 @@ func (s *App) drawTouchEditor(size image.Point) {
 	default:
 		s.toastArea = tl.Canvas
 		s.touchPanel(tl)
-		s.vimgCanvas(tl.Canvas)
+		s.touchCanvas(tl.Canvas)
 	}
 	if !u.Focused() && v.pending == nil && s.dlg == nil {
 		s.vimgKeys()
 	}
+}
+
+// touchCanvas draws the canvas. A finger on the screen never scrolls it as a
+// wheel: a drag that began in a list or panel belongs to that area, also when
+// it reaches the end of the list or leaves the area.
+func (s *App) touchCanvas(c image.Rectangle) {
+	u := s.ui
+	w, wx := u.Wheel, u.WheelX
+	if s.tout.Active {
+		u.Wheel, u.WheelX = 0, 0
+	}
+	s.vimgCanvas(c)
+	u.Wheel, u.WheelX = w, wx
 }
 
 // touchBar: current color, title, undo, redo, save, menu.
@@ -263,10 +314,10 @@ func (s *App) touchTools(tl layout.TouchLayout) {
 	view, content := tl.Tools.Dy(), tl.ToolContent(n)
 	if v.toolSeen != int(v.leftTool)+1 {
 		v.toolSeen = int(v.leftTool) + 1
-		v.toolOff = layout.EnsureVisible(v.toolOff, int(v.leftTool)*tl.ToolCell, (int(v.leftTool)+1)*tl.ToolCell, view)
+		v.toolScr.Set(float64(layout.EnsureVisible(int(math.Round(v.toolScr.Off)), int(v.leftTool)*tl.ToolCell, (int(v.leftTool)+1)*tl.ToolCell, view)), float64(max(content-view, 0)))
 	}
-	v.toolOff = layout.ClampOff(v.toolOff-s.scrollIn("tools", tl.Tools, false), content, view)
-	cells := tl.ToolRects(n, v.toolOff)
+	off := s.scrollStep("tools", &v.toolScr, toolScroll, tl.Tools, false, content-view)
+	cells := tl.ToolRects(n, off)
 	icon := func(i int, ic vimgIcon, active, enabled bool, name string) bool {
 		rr := cells[i]
 		clip := rr.Intersect(tl.Tools)
@@ -292,7 +343,7 @@ func (s *App) touchTools(tl layout.TouchLayout) {
 			}
 			v.tex.icons.draw(dst, ic, rr, tc)
 		})
-		return hover && u.Pressed
+		return hover && u.Pressed && s.tapOK("tools")
 	}
 	for t := vimgTool(0); t < numVimgTools; t++ {
 		if icon(int(t), vimgIcon(t), v.leftTool == t, true, vimgToolNames[t]) {
@@ -315,7 +366,7 @@ func (s *App) touchTools(tl layout.TouchLayout) {
 	if icon(i+3, iconCenter, false, true, "center") {
 		v.centerView()
 	}
-	s.scrollBar(image.Rect(tl.Tools.Max.X-3, tl.Tools.Min.Y, tl.Tools.Max.X-1, tl.Tools.Max.Y), v.toolOff, content, false)
+	s.scrollBar(image.Rect(tl.Tools.Max.X-3, tl.Tools.Min.Y, tl.Tools.Max.X-1, tl.Tools.Max.Y), off, content, false)
 }
 
 // touchPanel draws the tab strip and the current page of the panel.
@@ -376,12 +427,12 @@ func (s *App) touchColorTab(c image.Rectangle) {
 	if v.clrSeen != v.color+1 {
 		v.clrSeen = v.color + 1
 		x := (v.color / rows) * (cell + clrGap)
-		v.clrOff = layout.EnsureVisible(v.clrOff, x, x+cell, vp.Dx())
+		v.clrScr.Set(float64(layout.EnsureVisible(int(math.Round(v.clrScr.Off)), x, x+cell, vp.Dx())), float64(max(content-vp.Dx(), 0)))
 	}
 	zone := image.Rect(vp.Min.X, c.Min.Y, vp.Max.X, c.Max.Y)
-	v.clrOff = layout.ClampOff(v.clrOff-s.scrollIn("colors", zone, true), content, vp.Dx())
+	off := s.scrollStep("colors", &v.clrScr, colorScroll, zone, true, content-vp.Dx())
 	for ci := 0; ci < n; ci++ {
-		x := vp.Min.X + (ci/rows)*(cell+clrGap) - v.clrOff
+		x := vp.Min.X + (ci/rows)*(cell+clrGap) - off
 		if x >= vp.Max.X || x+cell <= vp.Min.X {
 			continue
 		}
@@ -390,12 +441,12 @@ func (s *App) touchColorTab(c image.Rectangle) {
 		clip := r.Intersect(vp)
 		s.reg(fmt.Sprintf("color %d", ci), clip)
 		col, sel := d.Palette[ci], ci == v.color
-		if u.Hover(clip) && u.Pressed {
+		if u.Hover(clip) && u.Pressed && s.tapOK("colors") {
 			v.selectColor(ci)
 		}
 		u.Emit(func(dst *ebiten.Image) { vimgSwatchDraw(ui.Sub(dst, clip), r, col, sel) })
 	}
-	s.scrollBar(image.Rect(vp.Min.X, c.Min.Y+gridH+1, vp.Max.X, c.Min.Y+gridH+3), v.clrOff, content, true)
+	s.scrollBar(image.Rect(vp.Min.X, c.Min.Y+gridH+1, vp.Max.X, c.Min.Y+gridH+3), off, content, true)
 }
 
 // ---- generic list page: a row of actions above a paged row of chips ----

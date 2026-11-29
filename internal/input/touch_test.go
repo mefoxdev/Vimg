@@ -58,12 +58,12 @@ func TestUITapClicksOnLift(t *testing.T) {
 func TestUIDragScrollsAndNeverClicks(t *testing.T) {
 	var tr Tracker
 	tr.Update([]Touch{tch(1, 20, 200)}, canvas)
-	o := tr.Update([]Touch{tch(1, 20, 215)}, canvas) // 15 px: beyond the slop
-	if o.Scroll != pt(0, 15) {
+	o := tr.Update([]Touch{tch(1, 20, 225)}, canvas) // 25 px: beyond the slop
+	if o.Scroll != pt(0, 25) || !o.OnUI || o.Origin != pt(20, 200) {
 		t.Fatalf("first scroll step %+v", o)
 	}
-	o = tr.Update([]Touch{tch(1, 20, 230)}, canvas)
-	if o.Scroll != pt(0, 15) {
+	o = tr.Update([]Touch{tch(1, 20, 240)}, canvas)
+	if o.Scroll != pt(0, 15) || o.Origin != pt(20, 200) || o.Begin {
 		t.Fatalf("scroll %+v", o)
 	}
 	for i := 0; i < 3; i++ {

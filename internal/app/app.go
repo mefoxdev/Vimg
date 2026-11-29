@@ -67,16 +67,19 @@ type App struct {
 	pref    layout.Pref
 	lay     layout.Layout
 
-	touchMode   bool
-	tl          layout.TouchLayout // the touch layout of the last frame
-	targets     []touchTarget      // interactive elements of the last touch frame
-	toastArea   image.Rectangle
-	scrollOwner string            // touch: the scrollable region a finger drag belongs to
-	dragAreas   []image.Rectangle // touch: widgets that follow a dragging finger like the canvas
-	touch       input.Tracker
-	tout        input.Output
-	pinchBase   float64
-	pinchOK     bool
+	touchMode bool
+	tl        layout.TouchLayout // the touch layout of the last frame
+	targets   []touchTarget      // interactive elements of the last touch frame
+	toastArea image.Rectangle
+	swallow   string  // touch: the strip whose coasting the current touch stopped (its tap selects nothing)
+	tclock    float64 // touch: running time in seconds, for fling speeds
+	dt        float64 // length of the last frame in seconds (0: 1/60)
+	lastUpd   time.Time
+	dragAreas []image.Rectangle // touch: widgets that follow a dragging finger like the canvas
+	touch     input.Tracker
+	tout      input.Output
+	pinchBase float64
+	pinchOK   bool
 
 	dlg *dialog
 
@@ -187,6 +190,11 @@ func (s *App) Update() (err error) {
 
 func (s *App) update() error {
 	u := s.ui
+	now := time.Now()
+	if !s.lastUpd.IsZero() {
+		s.dt = min(max(now.Sub(s.lastUpd).Seconds(), 1.0/240), 0.05)
+	}
+	s.lastUpd = now
 	u.Begin()
 	s.pollTouch()
 	s.pollDropped()
@@ -288,6 +296,9 @@ func (s *App) handleTouches(ts []input.Touch) {
 	}
 	o := s.touch.Update(ts, canvas)
 	s.tout = o
+	if !o.Active {
+		s.swallow = ""
+	}
 	if !o.Active && !o.Multi && len(ts) == 0 {
 		return
 	}
