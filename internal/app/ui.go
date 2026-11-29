@@ -103,6 +103,7 @@ type vimgTextures struct {
 	sv                *ebiten.Image // saturation/value square of the picker
 	svHue             float64
 	hue               *ebiten.Image
+	white             *ebiten.Image // 1x1, the source of colored triangles
 }
 
 // freeDoc releases the GPU images of the document (the shared tile, icons and

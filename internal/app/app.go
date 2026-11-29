@@ -68,6 +68,10 @@ type App struct {
 	lay     layout.Layout
 
 	touchMode bool
+	tl        layout.TouchLayout // the touch layout of the last frame
+	targets   []touchTarget      // interactive elements of the last touch frame
+	toastArea image.Rectangle
+	dragAreas []image.Rectangle // touch: widgets that follow a dragging finger like the canvas
 	touch     input.Tracker
 	tout      input.Output
 	pinchBase float64
@@ -267,10 +271,19 @@ func (s *App) handleTouches(ts []input.Touch) {
 		setMetrics(true)
 	}
 	canvas := func(p image.Point) bool {
-		if s.dlg != nil || !s.vimg.open() || !p.In(s.lay.Canvas) {
+		if s.dlg != nil || !s.vimg.open() {
 			return false
 		}
-		return true
+		if p.In(s.lay.Canvas) {
+			return true
+		}
+		// sliders and the color wheel follow a finger that drags on them
+		for _, r := range s.dragAreas {
+			if p.In(r) {
+				return true
+			}
+		}
+		return false
 	}
 	o := s.touch.Update(ts, canvas)
 	s.tout = o

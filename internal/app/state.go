@@ -170,11 +170,29 @@ type vimgState struct {
 
 	tab layout.Tab // page of the tabbed panel (vertical and combined layouts)
 
+	// touch interface (see touch.go)
+	ttab    layout.TTab // current page of the touch panel
+	tpage   tPage       // full-page form shown instead of the canvas
+	tpg     [5]int      // current page of each paged list (palette, layers, frames, anims, more)
+	tpgSeen [5]int      // the item the page was last fitted to
+
 	tex vimgTextures
 }
 
 // vimgPending is an action (open another image, create one, convert a PNG)
 // that would replace an image with unsaved changes. The panel asks the user.
+// tPage is a full-page form of the touch interface.
+type tPage int
+
+const (
+	tpNone    tPage = iota
+	tpColor         // hue ring and saturation/value triangle
+	tpPalette       // the whole palette
+	tpLayer         // layer name, opacity, visibility
+	tpFrame         // frame name
+	tpAnim          // animation form
+)
+
 type vimgPending struct {
 	what string
 	run  func()

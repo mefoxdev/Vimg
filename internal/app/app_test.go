@@ -1426,14 +1426,20 @@ func TestTouchDrawsAndTwoFingersPanAndZoom(t *testing.T) {
 	if s.touchMode {
 		t.Fatal("touch mode must start off")
 	}
-	c := s.lay.Canvas
 	at := func(x, y int) image.Point {
+		c := s.lay.Canvas
 		r := v.canvasRect(c)
 		return pixelCenter(v, r, x, y)
 	}
 	tp := func(id int, p image.Point) input.Touch { return input.Touch{ID: id, Pos: p} }
 	px := func(x, y int) int { return v.ed.Doc.At(v.frame, v.layer, x, y) }
 
+	// the first touch switches to the finger-sized controls (no frame yet)
+	s.handleTouches([]input.Touch{tp(9, image.Pt(0, 0))})
+	s.handleTouches(nil)
+	step()
+	v.zoom = 8 // the layout changed under the first fit
+	step()
 	// one finger draws a line, like a pressed and dragged mouse
 	step(tp(1, at(1, 1)))
 	if !s.touchMode {
@@ -1490,46 +1496,15 @@ func TestTouchDrawsAndTwoFingersPanAndZoom(t *testing.T) {
 	}
 
 	// a tap on a tab of the panel switches it (the tap lands when the finger lifts)
-	tabs := layout.TabRects(s.lay.TabBar, len(s.lay.Tabs))
-	if v.tab != layout.TabTools {
-		t.Fatalf("first tab %v", v.tab)
+	tabs := layout.TabRects(s.lay.TabBar, int(layout.NumTTabs))
+	if v.ttab != layout.TTColor {
+		t.Fatalf("first tab %v", v.ttab)
 	}
 	target := tabs[2].Min.Add(tabs[2].Size().Div(2))
 	step(tp(7, target))
 	step()
-	if v.tab != s.lay.Tabs[2] {
-		t.Fatalf("tab %v, want %v", v.tab, s.lay.Tabs[2])
-	}
-	setMetrics(false)
-}
-
-func TestTouchScrollsAListInsteadOfClicking(t *testing.T) {
-	s := newUIApp(t, image.Pt(800, 1280))
-	openNew(t, s, 8, 8)
-	v := &s.vimg
-	step := func(ts ...input.Touch) {
-		s.ui.Clear()
-		s.handleTouches(ts)
-		s.frame()
-	}
-	step()
-	v.tab = layout.TabSide
-	step()
-	content := s.lay.Content
-	x := content.Min.X + 60
-	y := content.Max.Y - 30
-	color0 := v.color
-	step(input.Touch{ID: 1, Pos: image.Pt(x, y)})
-	for i := 1; i <= 8; i++ {
-		step(input.Touch{ID: 1, Pos: image.Pt(x, y-i*12)})
-	}
-	step()
-	step()
-	if v.sideScroll <= 0 {
-		t.Fatal("the drag must scroll the column")
-	}
-	if v.color != color0 {
-		t.Fatal("a drag must not click what it started on")
+	if v.ttab != layout.TTFrames {
+		t.Fatalf("tab %v, want %v", v.ttab, layout.TTFrames)
 	}
 	setMetrics(false)
 }
@@ -1603,6 +1578,13 @@ func idleFrames(s *App, n int) {
 // menuButton is the centre of the bar's Menu button (the leftmost of the four
 // buttons of the compact bar: Menu, Save, Undo, Redo).
 func menuButton(s *App) image.Point {
+	if s.touchMode && s.vimg.open() {
+		for _, t := range s.targets {
+			if t.name == "menu" {
+				return image.Pt(t.r.Min.X+t.r.Dx()/2, t.r.Min.Y+t.r.Dy()/2)
+			}
+		}
+	}
 	bar := s.lay.Bar
 	return image.Pt(bar.Max.X-6-(48+4)-(48+4)-(52+4)-56/2, bar.Min.Y+bar.Dy()/2)
 }

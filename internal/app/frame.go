@@ -76,6 +76,10 @@ func (s *App) drawEditor(l layout.Layout) {
 		s.drawAskPage(l.Window)
 		return
 	}
+	if s.touchMode {
+		s.drawTouchEditor(image.Pt(s.w, s.h))
+		return
+	}
 	if v.pending != nil {
 		s.vimgAsk(l.Bar)
 		// While the question is open nothing else reacts: the tools, the
@@ -242,6 +246,12 @@ func (s *App) drawToast(win image.Rectangle) {
 	u := s.ui
 	h := ui.LineHeight + 8
 	r := image.Rect(win.Min.X+8, win.Max.Y-h-26, win.Max.X-8, win.Max.Y-26)
+	if tr, ok := s.touchToastRect(h); ok {
+		if tr.Empty() {
+			return
+		}
+		r = tr
+	}
 	if r.Dx() < 40 {
 		return
 	}
