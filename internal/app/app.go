@@ -241,9 +241,6 @@ func (s *App) handleTouches(ts []input.Touch) {
 		if s.dlg != nil || !s.vimg.open() || !p.In(s.lay.Canvas) {
 			return false
 		}
-		if z, ok := s.zoomCtl(); ok && p.In(z.Bounds().Inset(-zoomCtlPad)) {
-			return false // the zoom control takes the touch: nothing is drawn under it
-		}
 		return true
 	}
 	o := s.touch.Update(ts, canvas)

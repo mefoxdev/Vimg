@@ -490,7 +490,10 @@ func (s *App) vimgTools(r image.Rectangle) {
 		if u.Button(image.Rect(rr.Min.X, rr.Min.Y, rr.Min.X+28, rr.Max.Y), "-", v.zoom > vimgMinZoom) {
 			s.zoomStep(1 / vimgZoomStep)
 		}
-		u.Text(image.Rect(rr.Min.X+32, rr.Min.Y, rr.Min.X+88, rr.Max.Y), "zoom "+zoomLabel(v.zoom), u.Theme.Text)
+		// the value is a button: fit window -> 100% -> whole zoom -> fit
+		if u.Button(image.Rect(rr.Min.X+32, rr.Min.Y, rr.Min.X+88, rr.Max.Y), zoomLabel(v.zoom), true) {
+			v.cycleZoom(s.lay.Canvas)
+		}
 		if u.Button(image.Rect(rr.Min.X+90, rr.Min.Y, rr.Min.X+118, rr.Max.Y), "+", v.zoom < vimgMaxZoom) {
 			s.zoomStep(vimgZoomStep)
 		}
@@ -588,10 +591,6 @@ func (s *App) vimgCanvas(c image.Rectangle) {
 		wx, wy = wy, 0
 	}
 	hover := u.Hover(c)
-	ctl, hasCtl := s.zoomCtl()
-	if hasCtl && u.Hover(ctl.Bounds().Inset(-zoomCtlPad)) {
-		hover = false // the zoom control is on top of the canvas: it takes the pointer
-	}
 	in := vimgPointer{
 		Pos: image.Pt(u.MX, u.MY), InView: hover,
 		Down:     [3]bool{u.Down, u.RightDown, u.MiddleDown},
@@ -700,9 +699,6 @@ func (s *App) vimgCanvas(c image.Rectangle) {
 		}
 		ui.StrokeRect(dstImg.SubImage(c).(*ebiten.Image), dst, u.Theme.Border)
 	})
-	if hasCtl {
-		s.drawZoomCtl(ctl)
-	}
 	status := fmt.Sprintf("%d×%d   zoom %s", d.W, d.H, zoomLabel(z))
 	if showCursor {
 		status += fmt.Sprintf("   x %d y %d   index %d", px, py, d.At(v.frame, v.layer, px, py))
