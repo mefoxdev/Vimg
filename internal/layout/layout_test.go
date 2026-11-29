@@ -174,3 +174,34 @@ func TestTabs(t *testing.T) {
 		t.Fatal("no tabs")
 	}
 }
+
+func TestZoomControl(t *testing.T) {
+	canvas := image.Rect(100, 50, 500, 650)
+	z, ok := ZoomControl(canvas, 0, 48, 90, 8, 20)
+	if !ok {
+		t.Fatal("must fit")
+	}
+	b := z.Bounds()
+	if !b.In(canvas) || b.Max.X != canvas.Max.X-8 || b.Max.Y != canvas.Max.Y-20-8 || b.Dy() != 48 || b.Dx() != 2*48+90 {
+		t.Fatalf("bounds %v", b)
+	}
+	if z.Minus.Max.X != z.Value.Min.X || z.Value.Max.X != z.Plus.Min.X || z.Minus.Overlaps(z.Value) {
+		t.Fatalf("cells %v %v %v", z.Minus, z.Value, z.Plus)
+	}
+	// the keyboard covers the bottom: stay above it
+	zk, ok := ZoomControl(canvas, 400, 48, 90, 8, 20)
+	if !ok || zk.Bounds().Max.Y != 400-8 {
+		t.Fatalf("keyboard: %v", zk.Bounds())
+	}
+	// a keyboard below the canvas changes nothing
+	if zb, _ := ZoomControl(canvas, 900, 48, 90, 8, 20); zb != z {
+		t.Fatal("keyboard below the canvas")
+	}
+	// too small a canvas: no control, no panic
+	if _, ok := ZoomControl(image.Rect(0, 0, 100, 100), 0, 48, 90, 8, 20); ok {
+		t.Fatal("must not fit")
+	}
+	if _, ok := ZoomControl(canvas, 100, 48, 90, 8, 20); ok {
+		t.Fatal("a keyboard that leaves no room")
+	}
+}

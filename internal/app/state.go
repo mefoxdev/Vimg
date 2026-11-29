@@ -5,6 +5,7 @@ import (
 	"github.com/mefoxdev/vide-formats/vimg"
 	"image"
 	"image/color"
+	"math"
 	"strings"
 	"time"
 
@@ -16,7 +17,14 @@ import (
 // anything: tools, gestures, selection, color picker, view and playback. It
 // is driven by vimg_ui.go (widgets, drawing) and tested without a window.
 
-const vimgMaxZoom = 64
+// Zoom limits and steps. The zoom is a factor (1 = 100%) and may be fractional;
+// the canvas is drawn with the nearest-neighbor filter.
+const (
+	vimgMaxZoom   = 64
+	vimgMinZoom   = 0.25
+	vimgZoomStep  = 1.25 // the + and - buttons, the zoom tool
+	vimgWheelZoom = 1.1  // Ctrl+wheel, per notch
+)
 
 // The 14 tools of the earlier editor. Each mouse button has its own tool.
 type vimgTool int
@@ -124,8 +132,9 @@ type vimgState struct {
 	filled              bool
 	sel                 *editor.Selection
 
-	zoom         int
-	panX, panY   int // canvas center relative to the view center
+	zoom         float64
+	view         image.Rectangle // the canvas area of the last frame
+	panX, panY   float64         // canvas center relative to the view center (pixels, fractions allowed)
 	gesture      vimgGesture
 	gestButton   int // 0 left, 1 right, 2 middle (for pans)
 	drag         *vimgDrag
@@ -447,10 +456,33 @@ func (v *vimgState) setHex(text string) {
 // canvasRect is the screen rectangle of the image inside a view.
 func (v *vimgState) canvasRect(view image.Rectangle) image.Rectangle {
 	d := v.ed.Doc
-	w, h := d.W*v.zoom, d.H*v.zoom
-	cx, cy := (view.Min.X+view.Max.X)/2+v.panX, (view.Min.Y+view.Max.Y)/2+v.panY
-	x0, y0 := cx-w/2, cy-h/2
+	ox, oy := v.origin(view)
+	x0, y0 := int(math.Floor(ox+0.5)), int(math.Floor(oy+0.5))
+	w := max(int(math.Round(float64(d.W)*v.zoom)), 1)
+	h := max(int(math.Round(float64(d.H)*v.zoom)), 1)
 	return image.Rect(x0, y0, x0+w, y0+h)
+}
+
+// origin is the exact (fractional) screen position of the image's top-left
+// corner; canvasRect rounds it.
+func (v *vimgState) origin(view image.Rectangle) (ox, oy float64) {
+	d := v.ed.Doc
+	cx := float64(view.Min.X+view.Max.X)/2 + v.panX
+	cy := float64(view.Min.Y+view.Max.Y)/2 + v.panY
+	return cx - float64(d.W)*v.zoom/2, cy - float64(d.H)*v.zoom/2
+}
+
+// span is the screen coordinate where image pixel i starts, for an image whose
+// edge is at origin. A screen pixel belongs to the image pixel under its
+// center, which is how the nearest-neighbor filter draws it, so
+// span(i) <= x < span(i+1) exactly when index(origin, x) == i.
+func (v *vimgState) span(origin, i int) int {
+	return origin + int(math.Ceil(float64(i)*v.zoom-0.5))
+}
+
+// index is the image pixel (not clamped) under the screen pixel x.
+func (v *vimgState) index(origin, x int) int {
+	return int(math.Floor((float64(x-origin) + 0.5) / v.zoom))
 }
 
 // pixelAt maps a screen point to a pixel; ok is false outside the image.
@@ -459,7 +491,9 @@ func (v *vimgState) pixelAt(rect image.Rectangle, p image.Point) (x, y int, ok b
 	if !p.In(rect) {
 		return 0, 0, false
 	}
-	return min((p.X-rect.Min.X)/v.zoom, d.W-1), min((p.Y-rect.Min.Y)/v.zoom, d.H-1), true
+	x = min(max(v.index(rect.Min.X, p.X), 0), d.W-1)
+	y = min(max(v.index(rect.Min.Y, p.Y), 0), d.H-1)
+	return x, y, true
 }
 
 // clampedPixel maps a point to the nearest pixel of the visible part of the
@@ -474,8 +508,16 @@ func (v *vimgState) clampedPixel(rect, view image.Rectangle, p image.Point) (x, 
 	return v.pixelAt(rect, p)
 }
 
-func (v *vimgState) setZoom(z int) {
-	z = min(max(z, 1), vimgMaxZoom)
+// clampZoom keeps a zoom inside the limits.
+func clampZoom(z float64) float64 {
+	if math.IsNaN(z) {
+		return 1
+	}
+	return min(max(z, vimgMinZoom), vimgMaxZoom)
+}
+
+func (v *vimgState) setZoom(z float64) {
+	z = clampZoom(z)
 	if z != v.zoom {
 		v.cancelDrag()
 		v.zoom = z
@@ -489,13 +531,41 @@ func (v *vimgState) centerView() {
 	v.gesture = gestBlocked
 }
 
-// fitZoom picks the largest integer zoom at which the image fits the view.
-func (v *vimgState) fitZoom(view image.Rectangle) {
+// fitScale is the exact zoom at which the image just fits the view.
+func (v *vimgState) fitScale(view image.Rectangle) float64 {
 	d := v.ed.Doc
-	z := min((view.Dx()-16)/d.W, (view.Dy()-16)/d.H)
-	v.zoom = min(max(z, 1), vimgMaxZoom)
+	return clampZoom(min(float64(view.Dx()-16)/float64(d.W), float64(view.Dy()-16)/float64(d.H)))
+}
+
+// fitZoom is what a new image opens with: the largest whole zoom at which it
+// fits (the exact fit when it needs to be smaller than 100%).
+func (v *vimgState) fitZoom(view image.Rectangle) {
+	z := v.fitScale(view)
+	if z >= 1 {
+		z = math.Floor(z)
+	}
+	v.zoom = clampZoom(z)
 	v.panX, v.panY = 0, 0
 }
+
+// cycleZoom is the tap on the zoom value: fit the window (exact), then 100%,
+// then the largest whole zoom that fits, then fit again.
+func (v *vimgState) cycleZoom(view image.Rectangle) {
+	fit := v.fitScale(view)
+	whole := clampZoom(math.Max(math.Floor(fit), 1))
+	switch {
+	case approx(v.zoom, fit):
+		v.zoom = 1
+	case approx(v.zoom, 1):
+		v.zoom = whole
+	default:
+		v.zoom = fit
+	}
+	v.cancelDrag()
+	v.panX, v.panY = 0, 0
+}
+
+func approx(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
 
 // ---- canvas gestures ----
 
@@ -557,6 +627,7 @@ func (s *App) canvasStep(view image.Rectangle, in vimgPointer, blocked bool) {
 	if !v.open() {
 		return
 	}
+	v.view = view
 	v.clamp()
 	if blocked {
 		v.cancelDrag()
@@ -564,14 +635,14 @@ func (s *App) canvasStep(view image.Rectangle, in vimgPointer, blocked bool) {
 	} else {
 		if in.InView && (in.ScrollX != 0 || in.ScrollY != 0) {
 			if in.Ctrl {
-				v.setZoom(v.zoom + sign(in.ScrollY))
+				v.zoomAt(v.zoom*math.Pow(vimgWheelZoom, in.ScrollY/vimgScrollPx), in.Pos, view)
 			} else {
 				k := 1.0
 				if !s.vimgPrefs.NoInvertScroll {
 					k = -1
 				}
-				v.panX += int(k * in.ScrollX)
-				v.panY += int(k * in.ScrollY)
+				v.panX += float64(int(k * in.ScrollX))
+				v.panY += float64(int(k * in.ScrollY))
 			}
 			v.cancelDrag()
 		}
@@ -586,8 +657,8 @@ func (s *App) canvasStep(view image.Rectangle, in vimgPointer, blocked bool) {
 		if v.gesture == gestPan {
 			if in.Down[v.gestButton] || in.Released[v.gestButton] {
 				if !in.Pressed[v.gestButton] { // the press frame's delta may include travel from outside
-					v.panX += in.Delta.X
-					v.panY += in.Delta.Y
+					v.panX += float64(in.Delta.X)
+					v.panY += float64(in.Delta.Y)
 				}
 			}
 			if !in.Down[v.gestButton] {
@@ -660,11 +731,11 @@ func (s *App) startDrag(button int, t vimgTool, x, y int, in vimgPointer) {
 		}
 		v.drag = nil
 	case toolZoom:
-		step := 1
+		f := vimgZoomStep
 		if in.Shift {
-			step = -1
+			f = 1 / vimgZoomStep
 		}
-		v.setZoom(v.zoom + step)
+		v.zoomAt(v.zoom*f, in.Pos, v.view)
 		v.drag = nil
 	case toolPencil, toolEraser, toolLine, toolRect, toolEllipse:
 		st, err := v.ed.BeginStroke(v.frame, v.layer, v.sel)
@@ -832,16 +903,17 @@ func (v *vimgState) stopPlay() { v.playing, v.playMs = false, 0 }
 
 // zoomAt zooms to z keeping the image point under p (a screen point inside
 // view) where it is.
-func (v *vimgState) zoomAt(z int, p image.Point, view image.Rectangle) {
-	z = min(max(z, 1), vimgMaxZoom)
+func (v *vimgState) zoomAt(z float64, p image.Point, view image.Rectangle) {
+	z = clampZoom(z)
 	if z == v.zoom {
 		return
 	}
-	r := v.canvasRect(view)
-	fx := float64(p.X-r.Min.X) / float64(v.zoom)
-	fy := float64(p.Y-r.Min.Y) / float64(v.zoom)
+	// exact: the pan is fractional, so repeated small steps do not drift
+	ox, oy := v.origin(view)
+	fx := (float64(p.X) - ox) / v.zoom
+	fy := (float64(p.Y) - oy) / v.zoom
 	v.setZoom(z)
-	r = v.canvasRect(view)
-	v.panX += p.X - int(fx*float64(z)+0.5) - r.Min.X
-	v.panY += p.Y - int(fy*float64(z)+0.5) - r.Min.Y
+	nx, ny := v.origin(view)
+	v.panX += float64(p.X) - fx*z - nx
+	v.panY += float64(p.Y) - fy*z - ny
 }

@@ -53,16 +53,17 @@ type App struct {
 	pickSeq    int
 	pickWait   *pickWait // the request the host is working on
 
-	dir  string // folder the dialogs start in
-	w, h int    // logical window size
-	k    int    // device pixels per logical pixel (0 until the first LayoutF)
-	pref layout.Pref
-	lay  layout.Layout
+	dir     string  // folder the dialogs start in
+	w, h    int     // logical window size
+	k       int     // device pixels per logical pixel (0 until the first LayoutF)
+	density float64 // device pixels per dp (0 until the first LayoutF)
+	pref    layout.Pref
+	lay     layout.Layout
 
 	touchMode bool
 	touch     input.Tracker
 	tout      input.Output
-	pinchBase int
+	pinchBase float64
 	pinchOK   bool
 
 	dlg *dialog
@@ -133,7 +134,7 @@ func (s *App) LayoutF(outW, outH float64) (float64, float64) {
 		scale = ebiten.Monitor().DeviceScaleFactor()
 	}
 	k := UIScale(scale)
-	s.k = k
+	s.k, s.density = k, scale
 	w, h := int(outW*scale)/k, int(outH*scale)/k
 	s.w, s.h = w, h
 	return float64(w), float64(h)
@@ -236,7 +237,15 @@ func (s *App) handleTouches(ts []input.Touch) {
 		s.touchMode = true
 		setMetrics(true)
 	}
-	canvas := func(p image.Point) bool { return s.dlg == nil && s.vimg.open() && p.In(s.lay.Canvas) }
+	canvas := func(p image.Point) bool {
+		if s.dlg != nil || !s.vimg.open() || !p.In(s.lay.Canvas) {
+			return false
+		}
+		if z, ok := s.zoomCtl(); ok && p.In(z.Bounds().Inset(-zoomCtlPad)) {
+			return false // the zoom control takes the touch: nothing is drawn under it
+		}
+		return true
+	}
 	o := s.touch.Update(ts, canvas)
 	s.tout = o
 	if !o.Active && !o.Multi && len(ts) == 0 {
@@ -252,9 +261,11 @@ func (s *App) handleTouches(ts []input.Touch) {
 			s.pinchBase = v.zoom
 		}
 		if s.pinchOK && v.open() {
-			v.panX += o.Pan.X
-			v.panY += o.Pan.Y
-			if z := input.ZoomFor(s.pinchBase, o.Scale(), 1, vimgMaxZoom); z != v.zoom {
+			v.panX += float64(o.Pan.X)
+			v.panY += float64(o.Pan.Y)
+			// continuous: the zoom follows the finger distance without
+			// rounding, around the point between the fingers
+			if z := input.ZoomFor(s.pinchBase, o.Scale(), vimgMinZoom, vimgMaxZoom); z != v.zoom {
 				v.zoomAt(z, o.Center, s.lay.Canvas)
 			}
 		}

@@ -76,9 +76,14 @@ func (p *pad) v() *vimgState { return &p.s.vimg }
 
 // at returns the screen center of pixel (x,y).
 func (p *pad) at(x, y int) image.Point {
-	r := p.v().canvasRect(p.view)
-	z := p.v().zoom
-	return image.Pt(r.Min.X+x*z+z/2, r.Min.Y+y*z+z/2)
+	return pixelCenter(p.v(), p.v().canvasRect(p.view), x, y)
+}
+
+// pixelCenter is the screen pixel in the middle of image pixel (x,y).
+func pixelCenter(v *vimgState, r image.Rectangle, x, y int) image.Point {
+	x0, x1 := v.span(r.Min.X, x), v.span(r.Min.X, x+1)
+	y0, y1 := v.span(r.Min.Y, y), v.span(r.Min.Y, y+1)
+	return image.Pt(x0+(x1-x0)/2, y0+(y1-y0)/2)
 }
 
 type pin struct {
@@ -356,24 +361,28 @@ func TestZoomAtKeepsThePixelUnderTheFinger(t *testing.T) {
 	p := newPad(t, 32, 32)
 	v := p.v()
 	view := p.view
-	for _, z := range []int{8, 12, 3, 20, 1, 64} {
+	for _, z := range []float64{8, 12, 3, 20, 1.37, 0.5, 2.5, 64} {
 		pt := image.Pt(250, 180)
-		before := v.canvasRect(view)
-		fx, fy := float64(pt.X-before.Min.X)/float64(v.zoom), float64(pt.Y-before.Min.Y)/float64(v.zoom)
+		bx, by := v.origin(view)
+		fx, fy := (float64(pt.X)-bx)/v.zoom, (float64(pt.Y)-by)/v.zoom
 		v.zoomAt(z, pt, view)
 		if v.zoom != z && z <= vimgMaxZoom {
-			t.Fatalf("zoom %d", v.zoom)
+			t.Fatalf("zoom %v", v.zoom)
 		}
-		after := v.canvasRect(view)
-		// where the same image point is now, in screen pixels
-		gx, gy := float64(after.Min.X)+fx*float64(v.zoom), float64(after.Min.Y)+fy*float64(v.zoom)
-		if math.Abs(gx-float64(pt.X)) > 1 || math.Abs(gy-float64(pt.Y)) > 1 {
-			t.Fatalf("zoom to %d moved the point under the finger to (%.1f,%.1f)", z, gx, gy)
+		ax, ay := v.origin(view)
+		// where the same image point is now, in screen pixels (exact)
+		gx, gy := ax+fx*v.zoom, ay+fy*v.zoom
+		if math.Abs(gx-float64(pt.X)) > 1e-6 || math.Abs(gy-float64(pt.Y)) > 1e-6 {
+			t.Fatalf("zoom to %d moved the point under the finger to (%.1f,%.1f)", int(z*100), gx, gy)
 		}
 	}
 	v.zoomAt(1000, image.Pt(10, 10), view)
 	if v.zoom != vimgMaxZoom {
 		t.Fatal("zoom is limited")
+	}
+	v.zoomAt(0.001, image.Pt(10, 10), view)
+	if v.zoom != vimgMinZoom {
+		t.Fatal("zoom is limited below")
 	}
 }
 
@@ -614,7 +623,7 @@ func TestNavigation(t *testing.T) {
 	p.frame(image.Pt(230, 210), nil, []int{2})
 	p.frame(image.Pt(230, 210), nil, nil)
 	if v.panX != 30 || v.panY != 10 || v.ed.Hist.Len() != 0 {
-		t.Fatalf("middle pan %d,%d", v.panX, v.panY)
+		t.Fatalf("middle pan %v,%v", v.panX, v.panY)
 	}
 	v.centerView()
 	if v.panX != 0 || v.panY != 0 {
@@ -627,7 +636,7 @@ func TestNavigation(t *testing.T) {
 	p.frame(image.Pt(190, 200), nil, []int{0})
 	p.frame(image.Pt(190, 200), nil, nil)
 	if v.panX != -10 || v.ed.Hist.Len() != 0 {
-		t.Fatalf("space pan %d", v.panX)
+		t.Fatalf("space pan %v", v.panX)
 	}
 	// the pan tool
 	v.centerView()
@@ -640,39 +649,39 @@ func TestNavigation(t *testing.T) {
 	p.frame(image.Pt(0, 0), nil, nil)
 	p.frame(p.at(1, 1), nil, nil, pin{sx: 0, sy: 40})
 	if v.panY != -40 {
-		t.Fatalf("inverted scroll: %d", v.panY)
+		t.Fatalf("inverted scroll: %v", v.panY)
 	}
 	p.s.vimgPrefs.NoInvertScroll = true
 	p.frame(p.at(1, 1), nil, nil, pin{sx: 20, sy: 0})
 	if v.panX != 20 {
-		t.Fatalf("plain scroll: %d", v.panX)
+		t.Fatalf("plain scroll: %v", v.panX)
 	}
 	// scroll outside the view is ignored by the caller; Ctrl+wheel zooms
 	z := v.zoom
 	p.frame(p.at(1, 1), nil, nil, pin{ctrl: true, sy: 40})
-	if v.zoom != z+1 {
-		t.Fatalf("ctrl+wheel zoom %d", v.zoom)
+	if !approx(v.zoom, z*vimgWheelZoom) {
+		t.Fatalf("ctrl+wheel zoom %v", v.zoom)
 	}
 	// the zoom tool: click +1, Shift+click -1
 	v.assignTool(0, toolZoom)
 	p.frame(p.at(0, 0), []int{0}, nil)
 	p.frame(p.at(0, 0), nil, []int{0})
 	p.frame(p.at(0, 0), nil, nil)
-	if v.zoom != z+2 {
-		t.Fatalf("zoom tool %d", v.zoom)
+	if !approx(v.zoom, z*vimgWheelZoom*vimgZoomStep) {
+		t.Fatalf("zoom tool %v", v.zoom)
 	}
 	p.frame(p.at(0, 0), []int{0}, nil, pin{shift: true})
 	p.frame(p.at(0, 0), nil, []int{0})
 	p.frame(p.at(0, 0), nil, nil)
-	if v.zoom != z+1 {
-		t.Fatalf("shift zoom tool %d", v.zoom)
+	if !approx(v.zoom, z*vimgWheelZoom) {
+		t.Fatalf("shift zoom tool %v", v.zoom)
 	}
 	v.setZoom(1000)
 	if v.zoom != vimgMaxZoom {
 		t.Fatal("max zoom")
 	}
 	v.setZoom(-3)
-	if v.zoom != 1 {
+	if v.zoom != vimgMinZoom {
 		t.Fatal("min zoom")
 	}
 }
@@ -823,18 +832,18 @@ func TestSelectionOutlineAndRuns(t *testing.T) {
 	d, _ := vimg.New(4, 4)
 	sel := editor.SelectRegion(d, editor.SelectRect, 0, 0, 1, 1, 2, 2)
 	rect := image.Rect(0, 0, 40, 40)
-	edges := selectionEdges(sel, [2]int{}, rect, rect, 10, 1000)
+	edges := (&vimgState{zoom: 10}).selectionEdges(sel, [2]int{}, rect, rect, 1000)
 	if len(edges) != 8 { // a 2x2 block has 8 unit edges
 		t.Fatalf("%d edges", len(edges))
 	}
-	moved := selectionEdges(sel, [2]int{1, 0}, rect, rect, 10, 1000)
+	moved := (&vimgState{zoom: 10}).selectionEdges(sel, [2]int{1, 0}, rect, rect, 1000)
 	if len(moved) != 8 || moved[0] == edges[0] {
 		t.Fatal("offset")
 	}
-	if len(selectionEdges(sel, [2]int{}, rect, image.Rect(100, 100, 200, 200), 10, 100)) != 0 {
+	if len((&vimgState{zoom: 10}).selectionEdges(sel, [2]int{}, rect, image.Rect(100, 100, 200, 200), 100)) != 0 {
 		t.Fatal("outside the view")
 	}
-	if len(selectionEdges(sel, [2]int{}, rect, rect, 10, 3)) > 4 {
+	if len((&vimgState{zoom: 10}).selectionEdges(sel, [2]int{}, rect, rect, 3)) > 4 {
 		t.Fatal("cap")
 	}
 	runs := regionRuns(editor.SelectRect, [2]int{1, 1}, [2]int{3, 2})
@@ -1420,7 +1429,7 @@ func TestTouchDrawsAndTwoFingersPanAndZoom(t *testing.T) {
 	c := s.lay.Canvas
 	at := func(x, y int) image.Point {
 		r := v.canvasRect(c)
-		return image.Pt(r.Min.X+x*v.zoom+v.zoom/2, r.Min.Y+y*v.zoom+v.zoom/2)
+		return pixelCenter(v, r, x, y)
 	}
 	tp := func(id int, p image.Point) input.Touch { return input.Touch{ID: id, Pos: p} }
 	px := func(x, y int) int { return v.ed.Doc.At(v.frame, v.layer, x, y) }
@@ -1459,14 +1468,14 @@ func TestTouchDrawsAndTwoFingersPanAndZoom(t *testing.T) {
 	zoom := v.zoom
 	step(tp(1, a3.Add(image.Pt(10, 0))), tp(2, b.Add(image.Pt(10, 0))))
 	if v.panX != panX+10 {
-		t.Fatalf("pan %d -> %d", panX, v.panX)
+		t.Fatalf("pan %v -> %v", panX, v.panX)
 	}
 	// spread the fingers to twice the distance
 	mid := a3.Add(b).Div(2).Add(image.Pt(10, 0))
 	d := b.Sub(a3).X
 	step(tp(1, mid.Sub(image.Pt(d, 0))), tp(2, mid.Add(image.Pt(d, 0))))
 	if v.zoom != zoom*2 {
-		t.Fatalf("pinch zoom %d -> %d", zoom, v.zoom)
+		t.Fatalf("pinch zoom %v -> %v", zoom, v.zoom)
 	}
 	// lifting one finger never starts drawing with the other
 	step(tp(2, mid))
@@ -1642,7 +1651,7 @@ func TestPartialTwoFingerLiftKeepsTheCamera(t *testing.T) {
 	for _, p := range []image.Point{b, b.Add(image.Pt(30, 30)), c.Max.Sub(image.Pt(3, 3)), c.Min.Add(image.Pt(3, 3))} {
 		step(input.Touch{ID: 2, Pos: p})
 		if v.panX != px || v.panY != py || v.zoom != zoom {
-			t.Fatalf("camera moved: pan %d,%d zoom %d", v.panX, v.panY, v.zoom)
+			t.Fatalf("camera moved: pan %v,%v zoom %v", v.panX, v.panY, v.zoom)
 		}
 		if v.drag != nil || v.gesture == gestPaint {
 			t.Fatal("the remaining finger drew")
@@ -1669,7 +1678,7 @@ func TestTouchModeHasOnlyTheLeftTool(t *testing.T) {
 		// right tool is the eraser by default; right button over the canvas
 		c := s.lay.Canvas
 		r := v.canvasRect(c)
-		p := image.Pt(r.Min.X+3*v.zoom+2, r.Min.Y+3*v.zoom+2)
+		p := pixelCenter(v, r, 3, 3)
 		// first draw red with the left button
 		s.ui.Clear()
 		s.ui.MX, s.ui.MY, s.ui.Pressed, s.ui.Down = p.X, p.Y, true, true

@@ -2,6 +2,7 @@ package input
 
 import (
 	"image"
+	"math"
 	"testing"
 )
 
@@ -143,13 +144,11 @@ func TestNilCanvasFunc(t *testing.T) {
 
 func TestZoomFor(t *testing.T) {
 	cases := []struct {
-		base  int
-		scale float64
-		want  int
-	}{{8, 1, 8}, {8, 1.5, 12}, {8, 0.5, 4}, {8, 0.01, 1}, {8, 100, 64}, {3, 1.2, 4}, {3, 0, 3}, {1, 0.4, 1}}
+		base, scale, want float64
+	}{{8, 1, 8}, {8, 1.5, 12}, {8, 0.5, 4}, {8, 0.001, 0.25}, {8, 100, 64}, {3, 1.2, 3.5999999999999996}, {3, 0, 3}, {1, 0.4, 0.4}, {3, math.Inf(1), 3}}
 	for _, c := range cases {
-		if got := ZoomFor(c.base, c.scale, 1, 64); got != c.want {
-			t.Errorf("ZoomFor(%d, %v) = %d, want %d", c.base, c.scale, got, c.want)
+		if got := ZoomFor(c.base, c.scale, 0.25, 64); got != c.want {
+			t.Errorf("ZoomFor(%v, %v) = %v, want %v", c.base, c.scale, got, c.want)
 		}
 	}
 }

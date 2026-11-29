@@ -487,12 +487,12 @@ func (s *App) vimgTools(r image.Rectangle) {
 	col.y += ((grid+bcols-1)/bcols)*(vimgBtnH+3) + 6
 	// zoom row
 	if rr, ok := col.next(vimgBtnH); ok {
-		if u.Button(image.Rect(rr.Min.X, rr.Min.Y, rr.Min.X+28, rr.Max.Y), "-", v.zoom > 1) {
-			v.setZoom(v.zoom - 1)
+		if u.Button(image.Rect(rr.Min.X, rr.Min.Y, rr.Min.X+28, rr.Max.Y), "-", v.zoom > vimgMinZoom) {
+			s.zoomStep(1 / vimgZoomStep)
 		}
-		u.Text(image.Rect(rr.Min.X+32, rr.Min.Y, rr.Min.X+88, rr.Max.Y), fmt.Sprintf("zoom %dx", v.zoom), u.Theme.Text)
+		u.Text(image.Rect(rr.Min.X+32, rr.Min.Y, rr.Min.X+88, rr.Max.Y), "zoom "+zoomLabel(v.zoom), u.Theme.Text)
 		if u.Button(image.Rect(rr.Min.X+90, rr.Min.Y, rr.Min.X+118, rr.Max.Y), "+", v.zoom < vimgMaxZoom) {
-			v.setZoom(v.zoom + 1)
+			s.zoomStep(vimgZoomStep)
 		}
 	}
 	hints := []string{"Wheel: pan", "Ctrl+wheel: zoom", "Space/middle: pan"}
@@ -515,15 +515,15 @@ func (s *App) vimgTools(r image.Rectangle) {
 // selectionEdges returns the 1-pixel segments (as rectangles) that outline the
 // selected pixels inside the visible part of the view, with the selection
 // shifted by off (a move being dragged). At most max segments are returned.
-func selectionEdges(sel *editor.Selection, off [2]int, rect, view image.Rectangle, zoom, max int) []image.Rectangle {
+func (v *vimgState) selectionEdges(sel *editor.Selection, off [2]int, rect, view image.Rectangle, limit int) []image.Rectangle {
 	vis := rect.Intersect(view)
 	if sel == nil || vis.Empty() {
 		return nil
 	}
-	x0 := max0((vis.Min.X - rect.Min.X) / zoom)
-	y0 := max0((vis.Min.Y - rect.Min.Y) / zoom)
-	x1 := min((vis.Max.X-rect.Min.X+zoom-1)/zoom, sel.W)
-	y1 := min((vis.Max.Y-rect.Min.Y+zoom-1)/zoom, sel.H)
+	x0 := max0(v.index(rect.Min.X, vis.Min.X))
+	y0 := max0(v.index(rect.Min.Y, vis.Min.Y))
+	x1 := min(v.index(rect.Min.X, vis.Max.X-1)+1, sel.W)
+	y1 := min(v.index(rect.Min.Y, vis.Max.Y-1)+1, sel.H)
 	in := func(x, y int) bool {
 		sx, sy := x-off[0], y-off[1]
 		return x >= 0 && y >= 0 && x < sel.W && y < sel.H && sx >= 0 && sy >= 0 && sx < sel.W && sy < sel.H && sel.Mask[sy*sel.W+sx]
@@ -534,20 +534,21 @@ func selectionEdges(sel *editor.Selection, off [2]int, rect, view image.Rectangl
 			if !in(x, y) {
 				continue
 			}
-			px, py := rect.Min.X+x*zoom, rect.Min.Y+y*zoom
+			px0, py0 := v.span(rect.Min.X, x), v.span(rect.Min.Y, y)
+			px1, py1 := max(v.span(rect.Min.X, x+1), px0+1), max(v.span(rect.Min.Y, y+1), py0+1)
 			if !in(x-1, y) {
-				out = append(out, image.Rect(px, py, px+1, py+zoom))
+				out = append(out, image.Rect(px0, py0, px0+1, py1))
 			}
 			if !in(x+1, y) {
-				out = append(out, image.Rect(px+zoom-1, py, px+zoom, py+zoom))
+				out = append(out, image.Rect(px1-1, py0, px1, py1))
 			}
 			if !in(x, y-1) {
-				out = append(out, image.Rect(px, py, px+zoom, py+1))
+				out = append(out, image.Rect(px0, py0, px1, py0+1))
 			}
 			if !in(x, y+1) {
-				out = append(out, image.Rect(px, py+zoom-1, px+zoom, py+zoom))
+				out = append(out, image.Rect(px0, py1-1, px1, py1))
 			}
-			if len(out) >= max {
+			if len(out) >= limit {
 				return out
 			}
 		}
@@ -587,6 +588,10 @@ func (s *App) vimgCanvas(c image.Rectangle) {
 		wx, wy = wy, 0
 	}
 	hover := u.Hover(c)
+	ctl, hasCtl := s.zoomCtl()
+	if hasCtl && u.Hover(ctl.Bounds().Inset(-zoomCtlPad)) {
+		hover = false // the zoom control is on top of the canvas: it takes the pointer
+	}
 	in := vimgPointer{
 		Pos: image.Pt(u.MX, u.MY), InView: hover,
 		Down:     [3]bool{u.Down, u.RightDown, u.MiddleDown},
@@ -627,7 +632,7 @@ func (s *App) vimgCanvas(c image.Rectangle) {
 		off = [2]int{dr.end[0] - dr.start[0], dr.end[1] - dr.start[1]}
 	}
 	if v.sel != nil {
-		edges = selectionEdges(v.sel, off, dst, c, z, 20000)
+		edges = v.selectionEdges(v.sel, off, dst, c, 20000)
 	}
 	var preview [][3]int
 	if dr := v.drag; dr != nil && dr.tool.isSelect() {
@@ -654,7 +659,7 @@ func (s *App) vimgCanvas(c image.Rectangle) {
 		}
 		draw := func(im *ebiten.Image, alpha float32) {
 			op := &ebiten.DrawImageOptions{Filter: ebiten.FilterNearest}
-			op.GeoM.Scale(float64(z), float64(z))
+			op.GeoM.Scale(z, z)
 			op.GeoM.Translate(float64(dst.Min.X), float64(dst.Min.Y))
 			op.ColorScale.ScaleAlpha(alpha)
 			sub.DrawImage(im, op)
@@ -665,17 +670,17 @@ func (s *App) vimgCanvas(c image.Rectangle) {
 		draw(img, 1)
 		if grid {
 			gc := color.RGBA{0, 0, 0, 0x50}
-			for i := max((vis.Min.X-dst.Min.X)/z, 0); i <= min((vis.Max.X-dst.Min.X)/z, d.W); i++ {
-				x := dst.Min.X + i*z
+			for i := max(v.index(dst.Min.X, vis.Min.X), 0); i <= min(v.index(dst.Min.X, vis.Max.X)+1, d.W); i++ {
+				x := v.span(dst.Min.X, i)
 				ui.FillRect(sub, image.Rect(x, vis.Min.Y, x+1, vis.Max.Y), gc)
 			}
-			for i := max((vis.Min.Y-dst.Min.Y)/z, 0); i <= min((vis.Max.Y-dst.Min.Y)/z, d.H); i++ {
-				y := dst.Min.Y + i*z
+			for i := max(v.index(dst.Min.Y, vis.Min.Y), 0); i <= min(v.index(dst.Min.Y, vis.Max.Y)+1, d.H); i++ {
+				y := v.span(dst.Min.Y, i)
 				ui.FillRect(sub, image.Rect(vis.Min.X, y, vis.Max.X, y+1), gc)
 			}
 		}
 		for _, run := range preview {
-			rr := image.Rect(dst.Min.X+run[0]*z, dst.Min.Y+run[1]*z, dst.Min.X+(run[2]+1)*z, dst.Min.Y+(run[1]+1)*z)
+			rr := image.Rect(v.span(dst.Min.X, run[0]), v.span(dst.Min.Y, run[1]), v.span(dst.Min.X, run[2]+1), v.span(dst.Min.Y, run[1]+1))
 			if rr.Overlaps(vis) {
 				ui.FillRect(sub, rr, color.RGBA{25, 50, 64, 90})
 			}
@@ -687,7 +692,7 @@ func (s *App) vimgCanvas(c image.Rectangle) {
 			ui.FillRect(sub, e, color.RGBA{0xad, 0xd8, 0xe6, 255})
 		}
 		if showCursor {
-			pr := image.Rect(dst.Min.X+px*z, dst.Min.Y+py*z, dst.Min.X+(px+1)*z, dst.Min.Y+(py+1)*z)
+			pr := image.Rect(v.span(dst.Min.X, px), v.span(dst.Min.Y, py), max(v.span(dst.Min.X, px+1), v.span(dst.Min.X, px)+1), max(v.span(dst.Min.Y, py+1), v.span(dst.Min.Y, py)+1))
 			ui.StrokeRect(sub, pr, color.RGBA{0xff, 0xff, 0xff, 0xff})
 			if z >= 3 {
 				ui.StrokeRect(sub, pr.Inset(1), color.RGBA{cur.R, cur.G, cur.B, 0xff})
@@ -695,7 +700,10 @@ func (s *App) vimgCanvas(c image.Rectangle) {
 		}
 		ui.StrokeRect(dstImg.SubImage(c).(*ebiten.Image), dst, u.Theme.Border)
 	})
-	status := fmt.Sprintf("%d×%d   zoom %dx", d.W, d.H, z)
+	if hasCtl {
+		s.drawZoomCtl(ctl)
+	}
+	status := fmt.Sprintf("%d×%d   zoom %s", d.W, d.H, zoomLabel(z))
 	if showCursor {
 		status += fmt.Sprintf("   x %d y %d   index %d", px, py, d.At(v.frame, v.layer, px, py))
 	}

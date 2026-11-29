@@ -277,3 +277,37 @@ func TabRects(bar image.Rectangle, n int) []image.Rectangle {
 	}
 	return out
 }
+
+// ZoomCtl is the floating zoom control over the canvas: minus, the value
+// (a tap on it switches fit / 100% / whole) and plus, in one row.
+type ZoomCtl struct {
+	Minus, Value, Plus image.Rectangle
+}
+
+// Bounds is the rectangle that holds the whole control.
+func (z ZoomCtl) Bounds() image.Rectangle { return z.Minus.Union(z.Value).Union(z.Plus) }
+
+// ZoomControl places the control in the bottom-right corner of the canvas,
+// above the status line (status pixels at the bottom of the canvas). bottom,
+// when above the canvas bottom, is the top edge of what covers the screen
+// (the on-screen keyboard), in the same coordinates; the control stays above
+// it. cell is the side of a button, valueW the width of the value cell. ok is
+// false when the canvas is too small to hold the control.
+func ZoomControl(canvas image.Rectangle, bottom, cell, valueW, margin, status int) (z ZoomCtl, ok bool) {
+	w := 2*cell + valueW
+	limit := canvas.Max.Y - status
+	if bottom > 0 && bottom < canvas.Max.Y {
+		limit = min(limit, bottom)
+	}
+	y1 := limit - margin
+	y0 := y1 - cell
+	x1 := canvas.Max.X - margin
+	x0 := x1 - w
+	if x0 < canvas.Min.X+margin || y0 < canvas.Min.Y+margin {
+		return z, false
+	}
+	z.Minus = image.Rect(x0, y0, x0+cell, y1)
+	z.Value = image.Rect(x0+cell, y0, x0+cell+valueW, y1)
+	z.Plus = image.Rect(x0+cell+valueW, y0, x1, y1)
+	return z, true
+}

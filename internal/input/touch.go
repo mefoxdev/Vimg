@@ -154,14 +154,14 @@ func dist(a, b image.Point) float64 {
 	return math.Sqrt(dx*dx + dy*dy)
 }
 
-// ZoomFor maps a pinch to an integer zoom: base is the zoom when the gesture
-// started and scale the finger distance ratio. Pixel art zooms in whole steps.
-func ZoomFor(base int, scale float64, lo, hi int) int {
-	if scale <= 0 {
+// ZoomFor maps a pinch to a zoom: base is the zoom when the gesture started
+// and scale the finger distance ratio. The result is continuous (not
+// rounded), limited to lo..hi.
+func ZoomFor(base, scale, lo, hi float64) float64 {
+	if scale <= 0 || math.IsNaN(scale) || math.IsInf(scale, 0) {
 		return min(max(base, lo), hi)
 	}
-	z := int(float64(base)*scale + 0.5)
-	return min(max(z, lo), hi)
+	return min(max(base*scale, lo), hi)
 }
 
 // multiFrame handles a frame of the two-finger gesture (or of its remains).
