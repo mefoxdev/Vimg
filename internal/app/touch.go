@@ -391,6 +391,7 @@ func (s *App) touchLayersTab(c image.Rectangle) {
 		}},
 		{"layer edit", "Edit", true, false, func() { v.tpage = tpLayer }},
 	})
+	ls = v.layers() // the actions above may have added or removed layers
 	s.chipList(1, "layer", rest, len(ls), v.layer, 84, func(i int) (string, bool, color.RGBA) {
 		return fmt.Sprintf("%d %s", i, ls[i].Name), !ls[i].Visible, color.RGBA{}
 	}, func(i int) { v.selectLayer(i) })

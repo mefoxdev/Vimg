@@ -448,3 +448,31 @@ func TestTouchBarAndPanelNeverCoverEachOther(t *testing.T) {
 		}
 	}
 }
+
+// A list drawn after an action of the same frame must see the document as the
+// action left it (deleting a layer used to leave the chip list reading the old
+// layer slice).
+func TestTouchActionsThatChangeTheListsDoNotLeaveStaleState(t *testing.T) {
+	s := newTouchEditor(t, image.Pt(360, 640), layout.Auto, true)
+	v := &s.vimg
+	for _, c := range []struct {
+		tab  layout.TTab
+		name string
+	}{{layout.TTLayers, "layer del"}, {layout.TTFrames, "frame del"}, {layout.TTAnims, "anim del"}} {
+		v.ttab = c.tab
+		idleFrames(s, 2)
+		if c.tab == layout.TTAnims {
+			for len(v.ed.Doc.Anims) < 4 {
+				v.ed.AddAnim(vimg.Anim{Name: fmt.Sprint("n", len(v.ed.Doc.Anims)), DurationMs: 100, Frames: []int{0}})
+			}
+			v.selectAnim(0)
+			idleFrames(s, 1)
+		}
+		for i := 0; i < 60; i++ {
+			tap(s, center(find(t, s, c.name)))
+			if err := checkApp(s); err != nil {
+				t.Fatalf("%s: %v", c.name, err)
+			}
+		}
+	}
+}

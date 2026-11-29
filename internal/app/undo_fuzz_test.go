@@ -96,7 +96,21 @@ func runUISession(t *testing.T, seed int64, steps int) {
 	mouseDown := false
 	for i := 0; i < steps; i++ {
 		s.ui.Clear()
-		switch k := r.Intn(20); {
+		switch k := r.Intn(26); {
+		case k >= 20: // touch: tap a random interactive element of the interface
+			if s.touchMode && len(s.targets) > 0 {
+				tg := s.targets[r.Intn(len(s.targets))]
+				p := tg.r.Min.Add(tg.r.Size().Div(2))
+				note("tap %q at %v", tg.name, p)
+				s.handleTouches([]input.Touch{{ID: 99, Pos: p}})
+				s.ui.Clear()
+				s.frame()
+				s.ui.Clear()
+				s.handleTouches(nil)
+				s.frame()
+				s.ui.Clear()
+				s.handleTouches(nil)
+			}
 		case k < 6: // mouse
 			p := pt()
 			s.ui.MX, s.ui.MY = p.X, p.Y
