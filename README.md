@@ -1,0 +1,47 @@
+# Vimg
+
+Pixel-art editor of the ViDe2D platform. Palette images, layers, frames and
+animations, sprite sheets, exact pixels: no smoothing, no interpolation. Files
+are `.vimg` (the format of the ViDe2D runtime), PNG can be imported and
+exported. SVG is not supported and not planned.
+
+Desktop (mouse and keyboard) and Android (touch), with three layouts that
+follow the window size: horizontal, vertical and combined. Details are in
+[docs/vimg.md](docs/vimg.md).
+
+## Run
+
+    go run ./cmd/vimg                      # empty window: Open / New
+    go run ./cmd/vimg sprite.vimg          # open a file
+    go run ./cmd/vimg hero.png             # import a PNG (Save asks for the .vimg name)
+    go run ./cmd/vimg -layout vertical -touch -window 400x800 sprite.vimg   # try the phone layout
+
+Drop a `.vimg` or `.png` on the window to open it. Keys: Ctrl+O open, Ctrl+N
+new, Ctrl+S save, Ctrl+Shift+S save as, Ctrl+E export PNG, Ctrl+Z / Ctrl+Y
+undo and redo, F9 cycle the layout, P E F I L R O S W M H Z tools.
+
+## Layout of the repository
+
+    cmd/vimg/          desktop entry point
+    mobile/            ebitenmobile entry point (Android)
+    internal/editor/   editing logic on top of vimg.Doc: history, strokes, selections, raster
+    internal/app/      the application: state, panels, dialogs, files, gestures
+    internal/layout/   window size -> layout (pure)
+    internal/input/    touches -> pointer, scroll, pan and zoom (pure)
+    internal/ui/       small immediate-mode UI toolkit on Ebitengine
+    build/             build scripts and the Android Gradle wrapper app
+    docs/              vimg.md (editor and format), BUILD.md
+
+The `.vimg` model and codec are not here: they live in
+[vide-formats](../vide-formats) (`github.com/mefoxdev/vide-formats/vimg`), shared with
+the runtime and ViDE Studio. `go.mod` points at a sibling checkout through
+`replace github.com/mefoxdev/vide-formats => ../vide-formats`.
+
+## Build
+
+See [docs/BUILD.md](docs/BUILD.md): `build/linux.sh`, `build/windows.sh`,
+`build/android.sh`.
+
+## License
+
+GPL-3.0, see [LICENSE](LICENSE).
