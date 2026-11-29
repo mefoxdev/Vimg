@@ -432,7 +432,7 @@ func (s *App) drawEntries(list image.Rectangle) {
 		}
 		sel := d.kind == dlgSaveAs && e.name == d.name
 		u.Emit(func(dst *ebiten.Image) {
-			clip := dst.SubImage(list).(*ebiten.Image)
+			clip := ui.Sub(dst, list)
 			if hover || sel {
 				fill := u.Theme.PanelHead
 				if sel {
@@ -440,7 +440,7 @@ func (s *App) drawEntries(list image.Rectangle) {
 				}
 				ui.FillRect(clip, r, fill)
 			}
-			u.DrawText(dst.SubImage(list).(*ebiten.Image), label, float64(r.Min.X+8), float64(r.Min.Y+(r.Dy()-ui.FontSize)/2-1), col)
+			u.DrawText(clip, label, float64(r.Min.X+8), float64(r.Min.Y+(r.Dy()-ui.FontSize)/2-1), col)
 		})
 	}
 	if content > list.Dy() {

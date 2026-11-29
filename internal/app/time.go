@@ -105,7 +105,7 @@ func (s *App) vimgFrames(r image.Rectangle) {
 		sel, play, ina := i == v.frame, i == pf, inAnim[i]
 		lbl1, lbl2 := strconv.Itoa(i), u.FitText(f.Name, float64(vimgCell-8))
 		u.Emit(func(dst *ebiten.Image) {
-			sub := dst.SubImage(strip).(*ebiten.Image)
+			sub := ui.Sub(dst, strip)
 			fill := u.Theme.Bg
 			if hover {
 				fill = u.Theme.PanelHead

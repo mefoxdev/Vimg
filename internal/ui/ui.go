@@ -9,6 +9,7 @@ import (
 	"image"
 	"image/color"
 	"log"
+	"math"
 
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/hajimehoshi/ebiten/v2/inpututil"
@@ -48,12 +49,19 @@ const (
 // Context carries input state, the theme and the recorded draw commands.
 type Context struct {
 	Theme Theme
-	face  *text.GoTextFace
-	sized map[float64]*text.GoTextFace
-	mono  *text.GoTextFace
+	src   *text.GoTextFaceSource
+	msrc  *text.GoTextFaceSource
+	sized map[float64]*text.GoTextFace // regular faces by size in device pixels
+	monos map[float64]*text.GoTextFace // monospace faces by size in device pixels
 
-	// MonoAdv is the advance width of the monospace font, in pixels.
+	// MonoAdv is the advance width of the monospace font, in logical pixels.
 	MonoAdv float64
+	// Scale is the number of device pixels per logical pixel (0 means 1). The
+	// UI is laid out in logical pixels, but Render draws in device pixels:
+	// rectangles, lines and text are scaled by Scale and the text is rasterised
+	// at the device size, so it stays sharp on a high-density screen. The
+	// pointer is given in logical pixels (Begin and SetPointer divide by Scale).
+	Scale int
 	// External is set by code that handles the keyboard itself (e.g. the code
 	// editor); it makes Focused report true.
 	External bool
@@ -89,6 +97,28 @@ type Context struct {
 	// moved up.
 	Lift int
 	lift *ebiten.Image
+	lo   *ebiten.Image // logical-resolution scratch for EmitLogical
+}
+
+// ds is the scale the drawing helpers apply to logical coordinates while
+// Render replays commands (1 otherwise, and inside EmitLogical commands).
+var ds = 1.0
+
+func (c *Context) scale() int { return max(c.Scale, 1) }
+
+// ToLogical converts a position in device pixels (what Ebitengine reports when
+// the screen is the size of the window in device pixels) to logical pixels.
+func (c *Context) ToLogical(x, y int) (int, int) {
+	k := c.scale()
+	return floorDiv(x, k), floorDiv(y, k)
+}
+
+func floorDiv(a, b int) int {
+	q := a / b
+	if a%b != 0 && (a < 0) != (b < 0) {
+		q--
+	}
+	return q
 }
 
 // New creates a Context with the built-in font.
@@ -101,14 +131,39 @@ func New() *Context {
 	if err != nil {
 		log.Fatal(err)
 	}
-	mono := &text.GoTextFace{Source: msrc, Size: MonoSize}
-	adv, _ := text.Measure("M", mono, 0)
-	return &Context{Theme: DarkTheme(), face: &text.GoTextFace{Source: src, Size: FontSize}, sized: map[float64]*text.GoTextFace{}, mono: mono, MonoAdv: adv}
+	c := &Context{Theme: DarkTheme(), src: src, msrc: msrc, sized: map[float64]*text.GoTextFace{}, monos: map[float64]*text.GoTextFace{}}
+	c.MonoAdv = c.measure(c.monoFace(MonoSize), "M")
+	return c
+}
+
+// face returns the regular face at size device pixels.
+func (c *Context) face(size float64) *text.GoTextFace {
+	f, ok := c.sized[size]
+	if !ok {
+		f = &text.GoTextFace{Source: c.src, Size: size}
+		c.sized[size] = f
+	}
+	return f
+}
+
+func (c *Context) monoFace(size float64) *text.GoTextFace {
+	f, ok := c.monos[size]
+	if !ok {
+		f = &text.GoTextFace{Source: c.msrc, Size: size}
+		c.monos[size] = f
+	}
+	return f
+}
+
+func (c *Context) measure(f *text.GoTextFace, s string) float64 {
+	w, _ := text.Measure(s, f, 0)
+	return w
 }
 
 // Begin polls input and clears the command list. Call at the start of Update.
 func (c *Context) Begin() {
 	x, y := ebiten.CursorPosition()
+	x, y = c.ToLogical(x, y)
 	y += c.Lift
 	c.DX, c.DY = x-c.MX, y-c.MY
 	c.MX, c.MY = x, y
@@ -150,8 +205,12 @@ func (c *Context) Clear() {
 	c.cmds = c.cmds[:0]
 }
 
-// Render replays recorded commands. Call from Draw.
+// Render replays recorded commands onto dst, which is the screen in device
+// pixels. Call from Draw.
 func (c *Context) Render(dst *ebiten.Image) {
+	k := c.scale()
+	ds = float64(k)
+	defer func() { ds = 1 }()
 	if c.Lift <= 0 {
 		dst.Fill(c.Theme.Bg)
 		for _, f := range c.cmds {
@@ -171,9 +230,52 @@ func (c *Context) Render(dst *ebiten.Image) {
 	}
 	dst.Fill(c.Theme.Bg)
 	op := &ebiten.DrawImageOptions{Filter: ebiten.FilterNearest}
-	op.GeoM.Translate(0, float64(-c.Lift))
+	op.GeoM.Translate(0, float64(-c.Lift*k))
 	dst.DrawImage(c.lift, op)
 }
+
+// EmitLogical records a command that draws in logical pixels, one logical
+// pixel being Scale device pixels (nearest, no smoothing): the pixel-art
+// canvas, whose pixel boundaries must match the hit-testing exactly. f draws
+// only inside r; the helpers of this package (FillRect, StrokeRect, Sub, Geo)
+// work in logical pixels inside f.
+func (c *Context) EmitLogical(r image.Rectangle, f func(dst *ebiten.Image)) {
+	c.Emit(func(dst *ebiten.Image) {
+		k := c.scale()
+		if k == 1 {
+			f(dst)
+			return
+		}
+		b := dst.Bounds()
+		lw, lh := (b.Dx()+k-1)/k, (b.Dy()+k-1)/k
+		if c.lo == nil || c.lo.Bounds().Dx() != lw || c.lo.Bounds().Dy() != lh {
+			c.lo = ebiten.NewImage(lw, lh)
+		}
+		r := r.Intersect(c.lo.Bounds())
+		if r.Empty() {
+			return
+		}
+		sub := c.lo.SubImage(r).(*ebiten.Image)
+		sub.Clear()
+		ds = 1
+		f(c.lo)
+		ds = float64(k)
+		op := &ebiten.DrawImageOptions{Filter: ebiten.FilterNearest}
+		op.GeoM.Scale(float64(k), float64(k))
+		op.GeoM.Translate(float64(r.Min.X*k), float64(r.Min.Y*k))
+		dst.DrawImage(sub, op)
+	})
+}
+
+// Sub is dst.SubImage(r) for a rectangle in logical pixels.
+func Sub(dst *ebiten.Image, r image.Rectangle) *ebiten.Image {
+	k := int(ds)
+	return dst.SubImage(image.Rect(r.Min.X*k, r.Min.Y*k, r.Max.X*k, r.Max.Y*k)).(*ebiten.Image)
+}
+
+// Geo finishes the geometry of an image drawn at logical coordinates: it
+// scales what op already holds (scale, translate) to device pixels.
+func Geo(op *ebiten.DrawImageOptions) { op.GeoM.Scale(ds, ds) }
 
 // Emit records a custom draw command.
 func (c *Context) Emit(f func(dst *ebiten.Image)) { c.cmds = append(c.cmds, f) }
@@ -186,53 +288,53 @@ func (c *Context) Fill(r image.Rectangle, col color.RGBA) {
 	c.Emit(func(d *ebiten.Image) { FillRect(d, r, col) })
 }
 
-// FillRect draws a filled rectangle onto dst.
+// FillRect draws a filled rectangle (in logical pixels) onto dst.
 func FillRect(dst *ebiten.Image, r image.Rectangle, col color.RGBA) {
-	vector.FillRect(dst, float32(r.Min.X), float32(r.Min.Y), float32(r.Dx()), float32(r.Dy()), col, false)
+	k := float32(ds)
+	vector.FillRect(dst, float32(r.Min.X)*k, float32(r.Min.Y)*k, float32(r.Dx())*k, float32(r.Dy())*k, col, false)
 }
 
-// StrokeRect draws a 1px rectangle outline onto dst.
+// StrokeRect draws a 1 logical pixel rectangle outline onto dst.
 func StrokeRect(dst *ebiten.Image, r image.Rectangle, col color.RGBA) {
-	vector.StrokeRect(dst, float32(r.Min.X)+.5, float32(r.Min.Y)+.5, float32(r.Dx())-1, float32(r.Dy())-1, 1, col, false)
+	k := float32(ds)
+	vector.StrokeRect(dst, (float32(r.Min.X)+.5)*k, (float32(r.Min.Y)+.5)*k, (float32(r.Dx())-1)*k, (float32(r.Dy())-1)*k, k, col, false)
+}
+
+// drawText draws s with its top-left at (x, y) logical pixels on whole device
+// pixels, with linear filtering; f is already at the device size.
+func drawText(dst *ebiten.Image, f *text.GoTextFace, s string, x, y float64, col color.RGBA) {
+	op := &text.DrawOptions{}
+	op.Filter = ebiten.FilterLinear
+	op.GeoM.Translate(math.Round(x*ds), math.Round(y*ds))
+	op.ColorScale.ScaleWithColor(col)
+	text.Draw(dst, s, f, op)
 }
 
 // DrawText draws s with its top-left corner at (x, y).
 func (c *Context) DrawText(dst *ebiten.Image, s string, x, y float64, col color.RGBA) {
-	op := &text.DrawOptions{}
-	op.GeoM.Translate(x, y)
-	op.ColorScale.ScaleWithColor(col)
-	text.Draw(dst, s, c.face, op)
+	drawText(dst, c.face(FontSize*ds), s, x, y, col)
 }
 
-// DrawTextSize draws s at the given font size with its top-left at (x, y).
+// DrawTextSize draws s at the given font size (logical pixels) with its
+// top-left at (x, y).
 func (c *Context) DrawTextSize(dst *ebiten.Image, s string, x, y, size float64, col color.RGBA) {
 	if size < 1 {
 		return
 	}
 	size = min(size, 512)
-	f, ok := c.sized[size]
-	if !ok {
-		f = &text.GoTextFace{Source: c.face.Source, Size: size}
-		c.sized[size] = f
-	}
-	op := &text.DrawOptions{}
-	op.GeoM.Translate(x, y)
-	op.ColorScale.ScaleWithColor(col)
-	text.Draw(dst, s, f, op)
+	drawText(dst, c.face(min(size*ds, 2048)), s, x, y, col)
 }
 
 // DrawMono draws s in the monospace font with its top-left at (x, y).
 func (c *Context) DrawMono(dst *ebiten.Image, s string, x, y float64, col color.RGBA) {
-	op := &text.DrawOptions{}
-	op.GeoM.Translate(x, y)
-	op.ColorScale.ScaleWithColor(col)
-	text.Draw(dst, s, c.mono, op)
+	drawText(dst, c.monoFace(MonoSize*ds), s, x, y, col)
 }
 
-// TextWidth returns the pixel width of s.
+// TextWidth returns the width of s in logical pixels, measured at the size it
+// is drawn at (the device size), so fitting and clipping agree with the pixels.
 func (c *Context) TextWidth(s string) float64 {
-	w, _ := text.Measure(s, c.face, 0)
-	return w
+	k := float64(c.scale())
+	return c.measure(c.face(FontSize*k), s) / k
 }
 
 // Text records a text label inside a line of LineHeight at r.

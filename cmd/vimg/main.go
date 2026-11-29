@@ -1,6 +1,6 @@
 // Command vimg is the Vimg pixel-art editor (desktop).
 //
-//	vimg [-layout auto|horizontal|vertical|combined] [-touch] [-window WxH] [file.vimg | file.png]
+//	vimg [-layout auto|horizontal|vertical|combined] [-touch] [-scale N] [-window WxH] [file.vimg | file.png]
 package main
 
 import (
@@ -23,6 +23,7 @@ func main() {
 	pref := flag.String("layout", "", "layout: auto, horizontal, vertical or combined (default: by window size)")
 	touch := flag.Bool("touch", false, "use the bigger controls made for fingers")
 	win := flag.String("window", "1280x760", "initial window size, WIDTHxHEIGHT")
+	scale := flag.Int("scale", 0, "force the UI scale (device pixels per logical pixel), for checking a high-density screen; 0 = from the screen")
 	ver := flag.Bool("version", false, "print the version and exit")
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "usage: vimg [flags] [file.vimg | file.png]\n")
@@ -40,7 +41,7 @@ func main() {
 	// A soft limit: the collector works harder near it instead of growing the
 	// heap until the system kills the process.
 	debug.SetMemoryLimit(1024 << 20)
-	opts := app.Options{Layout: lp, Touch: *touch, PrefsFile: app.PrefsPath()}
+	opts := app.Options{Layout: lp, Touch: *touch, Scale: *scale, PrefsFile: app.PrefsPath()}
 	if flag.NArg() > 0 {
 		opts.Path = flag.Arg(0)
 	}

@@ -53,19 +53,21 @@ func (s *App) vimgSide(r image.Rectangle) {
 			if vis.Empty() {
 				return
 			}
-			clip := dst.SubImage(vis).(*ebiten.Image)
+			clip := ui.Sub(dst, vis)
 			for ty := pr.Min.Y; ty < vis.Max.Y; ty += vimgCheckTile {
 				for tx := pr.Min.X; tx < vis.Max.X; tx += vimgCheckTile {
 					op := &ebiten.DrawImageOptions{}
 					op.GeoM.Translate(float64(tx), float64(ty))
+					ui.Geo(op)
 					clip.DrawImage(tile, op)
 				}
 			}
 			op := &ebiten.DrawImageOptions{Filter: ebiten.FilterNearest}
 			op.GeoM.Scale(float64(k), float64(k))
 			op.GeoM.Translate(float64(pr.Min.X), float64(pr.Min.Y))
+			ui.Geo(op)
 			clip.DrawImage(img, op)
-			ui.StrokeRect(dst.SubImage(box).(*ebiten.Image), box, u.Theme.Border)
+			ui.StrokeRect(ui.Sub(dst, box), box, u.Theme.Border)
 		})
 	}
 
@@ -213,6 +215,7 @@ func (s *App) vimgPalette(col *vimgCol, title func(string)) {
 			op := &ebiten.DrawImageOptions{Filter: ebiten.FilterLinear}
 			op.GeoM.Scale(float64(sq.Dx())/pickerRes, float64(sq.Dy())/pickerRes)
 			op.GeoM.Translate(float64(sq.Min.X), float64(sq.Min.Y))
+			ui.Geo(op)
 			dst.DrawImage(sv, op)
 			mx, my := sq.Min.X+int(ps*float64(sq.Dx()-1)), sq.Min.Y+int((1-pvv)*float64(sq.Dy()-1))
 			ui.StrokeRect(dst, image.Rect(mx-4, my-4, mx+5, my+5), color.RGBA{0, 0, 0, 255})
@@ -220,6 +223,7 @@ func (s *App) vimgPalette(col *vimgCol, title func(string)) {
 			op = &ebiten.DrawImageOptions{Filter: ebiten.FilterLinear}
 			op.GeoM.Scale(float64(hb.Dx()), float64(hb.Dy())/64)
 			op.GeoM.Translate(float64(hb.Min.X), float64(hb.Min.Y))
+			ui.Geo(op)
 			dst.DrawImage(hue, op)
 			y := hb.Min.Y + int(ph*float64(hb.Dy()-1))
 			ui.FillRect(dst, image.Rect(hb.Min.X-2, y-1, hb.Max.X+2, y+2), color.RGBA{0, 0, 0, 255})

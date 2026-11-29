@@ -107,7 +107,7 @@ func (c *Context) Field(id string, r image.Rectangle, value string, numeric bool
 		}
 		FillRect(d, r, bg)
 		StrokeRect(d, r, border)
-		sub := d.SubImage(r.Inset(1)).(*ebiten.Image)
+		sub := Sub(d, r.Inset(1))
 		x := float64(r.Min.X+fieldPad) - off
 		c.DrawText(sub, shown, x, float64(r.Min.Y+(r.Dy()-FontSize)/2-1), c.Theme.Text)
 		if blink {

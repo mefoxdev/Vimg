@@ -641,7 +641,7 @@ func (s *App) vimgCanvas(c image.Rectangle) {
 		}
 		preview = regionRuns(kind, dr.start, dr.end)
 	}
-	u.Emit(func(dstImg *ebiten.Image) {
+	u.EmitLogical(c, func(dstImg *ebiten.Image) {
 		ui.FillRect(dstImg, c, color.RGBA{0x16, 0x17, 0x1c, 0xff})
 		if vis.Empty() {
 			return

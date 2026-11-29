@@ -7,6 +7,7 @@ import (
 	"github.com/hajimehoshi/ebiten/v2"
 
 	"github.com/mefoxdev/vimg/internal/editor"
+	"github.com/mefoxdev/vimg/internal/ui"
 )
 
 // Icons for the tool grid: 14x14 pixel bitmaps drawn in code (no icon font).
@@ -213,5 +214,6 @@ func (c *vimgIcons) draw(dst *ebiten.Image, i vimgIcon, r image.Rectangle, col c
 	op.GeoM.Scale(2, 2)
 	op.GeoM.Translate(float64(r.Min.X+(r.Dx()-2*vimgIconSize)/2), float64(r.Min.Y+(r.Dy()-2*vimgIconSize)/2))
 	op.ColorScale.ScaleWithColor(col)
+	ui.Geo(op)
 	dst.DrawImage(c.get(i), op)
 }

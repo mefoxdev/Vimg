@@ -34,6 +34,10 @@ type Options struct {
 	Touch bool
 	// PrefsFile is the settings file; empty means no settings are read or saved.
 	PrefsFile string
+	// Scale, when above 0, forces the UI scale (device pixels per logical
+	// pixel) instead of the one from the screen density; for checking a
+	// high-density look on an ordinary screen.
+	Scale int
 }
 
 // App is the whole editor. It implements ebiten.Game.
@@ -57,6 +61,7 @@ type App struct {
 	w, h    int     // logical window size
 	k       int     // device pixels per logical pixel (0 until the first LayoutF)
 	density float64 // device pixels per dp (0 until the first LayoutF)
+	forceK  int     // Options.Scale
 	pref    layout.Pref
 	lay     layout.Layout
 
@@ -82,7 +87,7 @@ type App struct {
 
 // New creates the app. It does not need a window, so tests build it directly.
 func New(o Options) *App {
-	s := &App{dir: o.Dir, pref: o.Layout, prefsFile: o.PrefsFile, touchMode: o.Touch}
+	s := &App{forceK: o.Scale, dir: o.Dir, pref: o.Layout, prefsFile: o.PrefsFile, touchMode: o.Touch}
 	if s.dir == "" {
 		s.dir = "."
 	}
@@ -118,26 +123,36 @@ func (s *App) Logf(format string, args ...any) {
 	}
 }
 
-// Layout implements ebiten.Game. The window gets whole logical pixels: on a
-// high-density screen several device pixels make one logical pixel, so pixel
-// art stays sharp.
+// Layout implements ebiten.Game (the fallback; LayoutF is used). The UI is
+// laid out in logical pixels.
 func (s *App) Layout(outW, outH int) (int, int) {
 	s.w, s.h = outW, outH
 	return outW, outH
 }
 
-// LayoutF implements ebiten.LayoutFer: it sizes the screen in device pixels
-// divided by a whole number, so the canvas is never scaled by a fraction.
+// LayoutF implements ebiten.LayoutFer. The screen is the window in DEVICE
+// pixels, so Ebitengine does not stretch it: text and UI lines are drawn at the
+// device resolution and stay sharp. The layout and the input work in logical
+// pixels, k device pixels each (a whole number, so the pixel-art canvas, drawn
+// at logical resolution and magnified by k with nearest, is never scaled by a
+// fraction); the font keeps its size in logical pixels.
 func (s *App) LayoutF(outW, outH float64) (float64, float64) {
 	scale := 1.0
 	if s.ui != nil {
 		scale = ebiten.Monitor().DeviceScaleFactor()
 	}
 	k := UIScale(scale)
-	s.k, s.density = k, scale
-	w, h := int(outW*scale)/k, int(outH*scale)/k
-	s.w, s.h = w, h
-	return float64(w), float64(h)
+	density := scale
+	if s.forceK > 0 {
+		k, density = s.forceK, float64(s.forceK)
+	}
+	s.k, s.density = k, density
+	dw, dh := int(outW*scale+0.5), int(outH*scale+0.5)
+	s.w, s.h = dw/k, dh/k
+	if s.ui != nil {
+		s.ui.Scale = k
+	}
+	return float64(dw), float64(dh)
 }
 
 // UIScale is the whole number of device pixels per logical pixel for a
@@ -225,7 +240,7 @@ func (s *App) pollTouch() {
 	ids := ebiten.AppendTouchIDs(nil)
 	ts := make([]input.Touch, 0, len(ids))
 	for _, id := range ids {
-		x, y := ebiten.TouchPosition(id)
+		x, y := s.ui.ToLogical(ebiten.TouchPosition(id))
 		ts = append(ts, input.Touch{ID: int(id), Pos: image.Pt(x, y+s.ui.Lift)})
 	}
 	s.handleTouches(ts)
