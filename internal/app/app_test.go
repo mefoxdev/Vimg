@@ -1551,3 +1551,27 @@ func TestLiftForKeyboard(t *testing.T) {
 		t.Fatal("no field, no lift")
 	}
 }
+
+// A click on "Open..." or "New..." of the empty screen opens a dialog in the
+// middle of a frame; that frame must not call a restore function that was
+// never made (it crashed at launch).
+func TestDialogOpenedDuringFrame(t *testing.T) {
+	s := newTestApp(t)
+	s.ui = ui.New()
+	s.w, s.h = 1200, 700
+	opened := 0
+	for y := 0; y < s.h; y += 12 {
+		for x := 0; x < s.w; x += 12 {
+			s.dlg = nil
+			s.ui.MX, s.ui.MY, s.ui.Pressed = x, y, true
+			s.frame()
+			s.ui.Pressed = false
+			if s.dlg != nil {
+				opened++
+			}
+		}
+	}
+	if opened == 0 {
+		t.Fatal("no click opened a dialog: the test does not exercise the case")
+	}
+}

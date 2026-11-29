@@ -39,8 +39,10 @@ func (s *App) frame() {
 		s.drawEditor(l)
 	}
 	s.drawToast(l.Window)
-	if s.dlg != nil {
+	if restore != nil { // the dialog was already open when the frame began
 		restore()
+	}
+	if s.dlg != nil {
 		s.drawDialog(l.Window)
 	}
 }
