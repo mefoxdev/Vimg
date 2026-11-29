@@ -3,6 +3,12 @@
 # Usage: build/android.sh [-aar-only]
 set -eu
 . "$(dirname "$0")/common.sh"
+# Default locations of a user-local toolchain (see docs/BUILD.md); explicit environment wins.
+[ -n "${JAVA_HOME:-}" ] || { [ -d "$HOME/.local/jdk17" ] && export JAVA_HOME=$HOME/.local/jdk17; }
+[ -z "${JAVA_HOME:-}" ] || PATH=$JAVA_HOME/bin:$PATH
+[ -n "${ANDROID_HOME:-}${ANDROID_SDK_ROOT:-}" ] || { [ -d "$HOME/Android/Sdk" ] && export ANDROID_HOME=$HOME/Android/Sdk; }
+for _d in "$HOME/.local/gradle-8.7/bin" "$HOME/go/bin"; do [ -d "$_d" ] && PATH=$PATH:$_d; done
+export PATH
 AARONLY=0; [ "${1:-}" = "-aar-only" ] && AARONLY=1
 
 missing=""
@@ -31,6 +37,14 @@ EBITENMOBILE=$(command -v ebitenmobile 2>/dev/null || true)
 if [ -n "$missing" ]; then
 	printf 'Cannot build for Android; missing:%b\n\nSee docs/BUILD.md, section Android.\n' "$missing" >&2
 	exit 2
+fi
+
+# gomobile runs 'go mod tidy' in a generated module whose "go 1.N" line comes from the Go
+# that built ebitenmobile; with an older local Go that fails with "toolchain not available".
+# Use the toolchain ebitenmobile was built with (Go downloads it if needed) unless chosen.
+if [ -z "${GOTOOLCHAIN:-}" ]; then
+	_tc=$(go version "$EBITENMOBILE" 2>/dev/null | sed -n 's/^[^ ]*: \(go[0-9][0-9.]*\).*/\1/p')
+	[ -z "$_tc" ] || export GOTOOLCHAIN=$_tc
 fi
 
 export ANDROID_HOME=$SDK ANDROID_NDK_HOME=$NDK

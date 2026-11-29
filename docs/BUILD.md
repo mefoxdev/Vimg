@@ -35,14 +35,60 @@ Prerequisites (the script lists what is missing and exits with 2):
 - Android SDK (`ANDROID_HOME`) with `platforms;android-34`, `build-tools;34.0.0`.
 - Android NDK (`ANDROID_NDK_HOME`, or `$ANDROID_HOME/ndk/<version>`; `NDK_VERSION` picks one, default the newest).
 - `go install github.com/hajimehoshi/ebiten/v2/cmd/ebitenmobile@v2.10.0`, with `$(go env GOPATH)/bin` in PATH.
-- Gradle 8.x (or Android Studio); run `gradle wrapper` once in `build/android`.
+- Gradle: `build/android/gradlew` (wrapper for Gradle 8.7, committed) is used when present, so a
+  system Gradle is not needed (the first run downloads Gradle 8.7 and the Android Gradle plugin).
 
-Result: `build/android/app/build/outputs/apk/debug/app-debug.apk` (debug-signed).
+Installing the toolchain without root (what was used to verify the build):
+
+    # JDK 17 unpacked to ~/.local/jdk17
+    # Android command-line tools in ~/Android/Sdk/cmdline-tools/latest, then:
+    sdkmanager --sdk_root=$HOME/Android/Sdk "platform-tools" "platforms;android-34" \
+        "build-tools;34.0.0" "ndk;27.0.12077973"
+    sdkmanager --sdk_root=$HOME/Android/Sdk --licenses
+    go install github.com/hajimehoshi/ebiten/v2/cmd/ebitenmobile@v2.10.0
+
+Environment (explicit variables always win; `build/android.sh` falls back to these when unset):
+
+| Variable | Meaning | Default tried |
+| --- | --- | --- |
+| `JAVA_HOME` | JDK 17+ | `~/.local/jdk17` |
+| `ANDROID_HOME` / `ANDROID_SDK_ROOT` | Android SDK | `~/Android/Sdk` |
+| `ANDROID_NDK_HOME` | NDK | newest in `$ANDROID_HOME/ndk` |
+| `NDK_VERSION` | pick an NDK version under `$ANDROID_HOME/ndk` | newest |
+| `GOTOOLCHAIN` | Go toolchain for the bind step | the Go that built `ebitenmobile` |
+| `VERSION` | version name of the APK | `git describe` |
+
+`~/go/bin` and `~/.local/gradle-8.7/bin` are appended to PATH if they exist.
+`GOTOOLCHAIN` matters because gomobile writes a `go 1.N` line from the Go that built
+`ebitenmobile`; with an older local Go the bind fails with "toolchain not available".
+
+Result: `build/android/app/build/outputs/apk/debug/app-debug.apk` (debug-signed), with
+`libgojni.so` for arm64-v8a, armeabi-v7a, x86 and x86_64 (about 48 MB).
 Install with `adb install -r`. Images go to
 `/sdcard/Android/data/com.mefoxdev.vimg/files/`; see `build/android/README.md`.
 
-Not verified: the whole Android path (no JDK, SDK or NDK was available when it
-was written). The Go packages that do not touch Ebitengine are cross-compiled
-for `GOOS=android`; the Ebitengine ones need cgo and the NDK.
-Text fields need a hardware keyboard on Android until an on-screen keyboard
-bridge exists.
+### On-screen keyboard
+
+Text fields (names, hex, sizes) work with the Android keyboard through a bridge:
+
+- Go: `internal/softkb` is a thread-safe queue plus state, with no Android or Ebitengine
+  code. A focused `ui.Field` publishes "wants text" (and whether it is numeric); typed text
+  and keys pushed by the host go through the same editing code as hardware input
+  (characters, Backspace, Delete, arrows, Home, End, Enter, Escape).
+- `mobile` exports `WantsText`, `TextNumeric`, `TextHint`, `ShowSeq`, `PushText`,
+  `PushKey(code)` (1 Backspace, 2 Delete, 3 Enter, 4 Left, 5 Right, 6 Home, 7 End, 8 Escape)
+  and `SetKeyboardInset(px)`.
+- Java (`build/android/app/src/main/java/com/mefoxdev/vimg/app`): `MainActivity` polls
+  `WantsText` every 50 ms and shows or hides the keyboard on an invisible
+  `SoftKeyboardView`, whose `InputConnection` turns `commitText`, composing text,
+  `deleteSurroundingText`, key events and the IME action (Done) into `PushText`/`PushKey`.
+  The window uses `adjustResize`; `KeyboardAwareLayout` keeps the game view at full size
+  and reports the covered height, and the editor lifts the UI so the focused field stays
+  above the keyboard (the pointer is mapped accordingly).
+
+Ebitengine 2.10 also has its own `exp/textinput` virtual keyboard support; this project
+uses the bridge above so that the field logic stays in one place.
+
+Verified: Go tests (`go test ./...`), the APK builds and contains all four ABIs and the
+Java classes. Not verified: running the APK (no device or emulator was available), so the
+keyboard behaviour on real IMEs (Gboard, Samsung, hardware-less tablets) is untested.

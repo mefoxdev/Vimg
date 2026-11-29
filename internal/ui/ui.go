@@ -77,6 +77,18 @@ type Context struct {
 	focusSeen                 bool
 	buf                       []rune
 	caret, frame              int
+
+	// Soft keyboard: set by the focused field during the frame, published by
+	// PublishKeyboard.
+	kbWants, kbNumeric bool
+	kbHint             string
+	kbRect             image.Rectangle
+
+	// Lift is how far the UI is lifted (pixels) to stay above an on-screen
+	// keyboard. The pointer is mapped into the lifted UI and Render draws it
+	// moved up.
+	Lift int
+	lift *ebiten.Image
 }
 
 // New creates a Context with the built-in font.
@@ -97,6 +109,7 @@ func New() *Context {
 // Begin polls input and clears the command list. Call at the start of Update.
 func (c *Context) Begin() {
 	x, y := ebiten.CursorPosition()
+	y += c.Lift
 	c.DX, c.DY = x-c.MX, y-c.MY
 	c.MX, c.MY = x, y
 	c.Down = ebiten.IsMouseButtonPressed(ebiten.MouseButtonLeft)
@@ -139,10 +152,27 @@ func (c *Context) Clear() {
 
 // Render replays recorded commands. Call from Draw.
 func (c *Context) Render(dst *ebiten.Image) {
-	dst.Fill(c.Theme.Bg)
-	for _, f := range c.cmds {
-		f(dst)
+	if c.Lift <= 0 {
+		dst.Fill(c.Theme.Bg)
+		for _, f := range c.cmds {
+			f(dst)
+		}
+		return
 	}
+	// Lifted above the keyboard: draw whole, then move up by whole pixels
+	// (nearest, no interpolation).
+	b := dst.Bounds()
+	if c.lift == nil || c.lift.Bounds().Dx() != b.Dx() || c.lift.Bounds().Dy() != b.Dy() {
+		c.lift = ebiten.NewImage(b.Dx(), b.Dy())
+	}
+	c.lift.Fill(c.Theme.Bg)
+	for _, f := range c.cmds {
+		f(c.lift)
+	}
+	dst.Fill(c.Theme.Bg)
+	op := &ebiten.DrawImageOptions{Filter: ebiten.FilterNearest}
+	op.GeoM.Translate(0, float64(-c.Lift))
+	dst.DrawImage(c.lift, op)
 }
 
 // Emit records a custom draw command.

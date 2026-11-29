@@ -28,6 +28,7 @@ undo and redo, F9 cycle the layout, P E F I L R O S W M H Z tools.
     internal/app/      the application: state, panels, dialogs, files, gestures
     internal/layout/   window size -> layout (pure)
     internal/input/    touches -> pointer, scroll, pan and zoom (pure)
+    internal/softkb/   on-screen keyboard bridge: input queue and state (pure)
     internal/ui/       small immediate-mode UI toolkit on Ebitengine
     build/             build scripts and the Android Gradle wrapper app
     docs/              vimg.md (editor and format), BUILD.md
@@ -40,7 +41,8 @@ the runtime and ViDE Studio. `go.mod` points at a sibling checkout through
 ## Build
 
 See [docs/BUILD.md](docs/BUILD.md): `build/linux.sh`, `build/windows.sh`,
-`build/android.sh`.
+`build/android.sh` (the Android section lists the toolchain and
+environment variables; text fields use the Android on-screen keyboard).
 
 ## License
 

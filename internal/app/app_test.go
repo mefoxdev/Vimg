@@ -17,6 +17,7 @@ import (
 	"github.com/mefoxdev/vimg/internal/editor"
 	"github.com/mefoxdev/vimg/internal/input"
 	"github.com/mefoxdev/vimg/internal/layout"
+	"github.com/mefoxdev/vimg/internal/softkb"
 	"github.com/mefoxdev/vimg/internal/ui"
 )
 
@@ -1521,4 +1522,32 @@ func TestTouchScrollsAListInsteadOfClicking(t *testing.T) {
 		t.Fatal("a drag must not click what it started on")
 	}
 	setMetrics(false)
+}
+
+func TestInsetLogical(t *testing.T) {
+	for _, c := range []struct{ px, k, want int }{{0, 2, 0}, {-3, 2, 0}, {301, 1, 301}, {301, 2, 151}, {300, 3, 100}, {10, 0, 10}} {
+		if got := insetLogical(c.px, c.k); got != c.want {
+			t.Errorf("%+v: %d", c, got)
+		}
+	}
+}
+
+func TestLiftForKeyboard(t *testing.T) {
+	s := New(Options{})
+	s.ui = &ui.Context{}
+	s.w, s.h, s.k = 400, 800, 2
+	softkb.Default.SetInset(600) // 300 logical
+	defer softkb.Default.SetInset(0)
+	s.liftForKeyboard(image.Rect(10, 600, 100, 620))
+	if s.ui.Lift != 128 {
+		t.Fatalf("lift %d", s.ui.Lift)
+	}
+	s.liftForKeyboard(image.Rect(10, 100, 100, 120))
+	if s.ui.Lift != 0 {
+		t.Fatalf("lift %d", s.ui.Lift)
+	}
+	s.liftForKeyboard(image.Rectangle{})
+	if s.ui.Lift != 0 {
+		t.Fatal("no field, no lift")
+	}
 }

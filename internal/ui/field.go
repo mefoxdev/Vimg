@@ -7,6 +7,8 @@ import (
 
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/hajimehoshi/ebiten/v2/inpututil"
+
+	"github.com/mefoxdev/vimg/internal/softkb"
 )
 
 const fieldPad = 6
@@ -56,32 +58,33 @@ func (c *Context) Field(id string, r image.Rectangle, value string, numeric bool
 	}
 
 	if focused {
+		// Hardware characters and keys first, then what the on-screen keyboard
+		// sent; both go through the same editing code.
 		for _, ch := range ebiten.AppendInputChars(nil) {
-			if !unicode.IsPrint(ch) || (numeric && !(unicode.IsDigit(ch) || (ch == '-' && c.caret == 0 && !hasMinus(c.buf)))) {
+			c.insertRune(ch, numeric)
+		}
+		if k := hardwareKey(); k != 0 {
+			commit, cancel := c.applyKey(k)
+			out, committed, focused = c.finish(out, commit, cancel, committed, focused)
+		}
+		for _, e := range softkb.Default.Drain() {
+			if !focused {
+				break
+			}
+			if e.Key == 0 {
+				for _, ch := range e.Text {
+					c.insertRune(ch, numeric)
+				}
 				continue
 			}
-			c.buf = append(c.buf[:c.caret], append([]rune{ch}, c.buf[c.caret:]...)...)
-			c.caret++
+			commit, cancel := c.applyKey(e.Key)
+			out, committed, focused = c.finish(out, commit, cancel, committed, focused)
 		}
-		switch {
-		case repeat(ebiten.KeyBackspace) && c.caret > 0:
-			c.buf = append(c.buf[:c.caret-1], c.buf[c.caret:]...)
-			c.caret--
-		case repeat(ebiten.KeyDelete) && c.caret < len(c.buf):
-			c.buf = append(c.buf[:c.caret], c.buf[c.caret+1:]...)
-		case repeat(ebiten.KeyArrowLeft) && c.caret > 0:
-			c.caret--
-		case repeat(ebiten.KeyArrowRight) && c.caret < len(c.buf):
-			c.caret++
-		case inpututil.IsKeyJustPressed(ebiten.KeyHome):
-			c.caret = 0
-		case inpututil.IsKeyJustPressed(ebiten.KeyEnd):
-			c.caret = len(c.buf)
-		case inpututil.IsKeyJustPressed(ebiten.KeyEnter), inpututil.IsKeyJustPressed(ebiten.KeyNumpadEnter):
-			out, committed = string(c.buf), true
-			c.focus, focused = "", false
-		case inpututil.IsKeyJustPressed(ebiten.KeyEscape):
-			c.focus, focused = "", false
+	}
+	if focused {
+		c.kbWants, c.kbNumeric, c.kbHint, c.kbRect = true, numeric, id, r
+		if c.Pressed && hover {
+			softkb.Default.Reshow()
 		}
 	}
 
@@ -151,4 +154,96 @@ func (c *Context) FieldBuffer(id string) (string, bool) {
 		return "", false
 	}
 	return string(c.buf), true
+}
+
+// hardwareKey returns the editing key pressed on a hardware keyboard this
+// frame (with auto-repeat for the repeating ones), or 0.
+func hardwareKey() softkb.Key {
+	switch {
+	case repeat(ebiten.KeyBackspace):
+		return softkb.KeyBackspace
+	case repeat(ebiten.KeyDelete):
+		return softkb.KeyDelete
+	case repeat(ebiten.KeyArrowLeft):
+		return softkb.KeyLeft
+	case repeat(ebiten.KeyArrowRight):
+		return softkb.KeyRight
+	case inpututil.IsKeyJustPressed(ebiten.KeyHome):
+		return softkb.KeyHome
+	case inpututil.IsKeyJustPressed(ebiten.KeyEnd):
+		return softkb.KeyEnd
+	case inpututil.IsKeyJustPressed(ebiten.KeyEnter), inpututil.IsKeyJustPressed(ebiten.KeyNumpadEnter):
+		return softkb.KeyEnter
+	case inpututil.IsKeyJustPressed(ebiten.KeyEscape):
+		return softkb.KeyEscape
+	}
+	return 0
+}
+
+// finish ends the edit after a key: Enter commits, Escape cancels.
+func (c *Context) finish(out string, commit, cancel, committed, focused bool) (string, bool, bool) {
+	switch {
+	case commit:
+		out, committed = string(c.buf), true
+		c.focus, focused = "", false
+	case cancel:
+		c.focus, focused = "", false
+	}
+	return out, committed, focused
+}
+
+// insertRune inserts ch at the caret. Unprintable runes are ignored; a numeric
+// field takes only digits and a single leading '-'.
+func (c *Context) insertRune(ch rune, numeric bool) {
+	if !unicode.IsPrint(ch) || (numeric && !(unicode.IsDigit(ch) || (ch == '-' && c.caret == 0 && !hasMinus(c.buf)))) {
+		return
+	}
+	c.buf = append(c.buf[:c.caret], append([]rune{ch}, c.buf[c.caret:]...)...)
+	c.caret++
+}
+
+// applyKey edits the buffer for one key and reports whether the key ends the
+// edit by committing (Enter) or cancelling (Escape).
+func (c *Context) applyKey(k softkb.Key) (commit, cancel bool) {
+	switch k {
+	case softkb.KeyBackspace:
+		if c.caret > 0 {
+			c.buf = append(c.buf[:c.caret-1], c.buf[c.caret:]...)
+			c.caret--
+		}
+	case softkb.KeyDelete:
+		if c.caret < len(c.buf) {
+			c.buf = append(c.buf[:c.caret], c.buf[c.caret+1:]...)
+		}
+	case softkb.KeyLeft:
+		if c.caret > 0 {
+			c.caret--
+		}
+	case softkb.KeyRight:
+		if c.caret < len(c.buf) {
+			c.caret++
+		}
+	case softkb.KeyHome:
+		c.caret = 0
+	case softkb.KeyEnd:
+		c.caret = len(c.buf)
+	case softkb.KeyEnter:
+		return true, false
+	case softkb.KeyEscape:
+		return false, true
+	}
+	return false, false
+}
+
+// PublishKeyboard tells the soft keyboard bridge whether a field has the focus
+// and returns the screen rectangle of that field (zero when none). Call it
+// once per frame after the widgets.
+func (c *Context) PublishKeyboard() image.Rectangle {
+	softkb.Default.SetState(c.kbWants, c.kbNumeric, c.kbHint)
+	r := c.kbRect
+	if !c.kbWants {
+		r = image.Rectangle{}
+	}
+	c.kbWants = false
+	return r
 }

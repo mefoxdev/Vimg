@@ -11,6 +11,7 @@ import (
 
 	"github.com/mefoxdev/vimg/internal/app"
 	"github.com/mefoxdev/vimg/internal/layout"
+	"github.com/mefoxdev/vimg/internal/softkb"
 )
 
 var game *app.App
@@ -33,6 +34,38 @@ func SetFilesDir(dir string) {
 func OpenFile(path string) {
 	game.OpenFile(path)
 }
+
+// On-screen keyboard bridge. The host polls WantsText (a text field has the
+// focus), shows its keyboard and forwards what is typed with PushText and
+// PushKey; SetKeyboardInset tells how much of the bottom of the window the
+// keyboard covers so that the editor lifts the field above it.
+
+// WantsText reports whether a text field has the focus and needs a keyboard.
+func WantsText() bool { return softkb.Default.State().Wants }
+
+// TextNumeric reports whether the focused field takes only numbers.
+func TextNumeric() bool { return softkb.Default.State().Numeric }
+
+// TextHint is the id of the focused field (for the host's use, e.g. the IME
+// action label); empty when no field has the focus.
+func TextHint() string { return softkb.Default.State().Hint }
+
+// ShowSeq changes each time the editor wants the keyboard (re)shown, for
+// instance when the focused field is tapped after the keyboard was closed
+// with the Back button.
+func ShowSeq() int { return int(softkb.Default.State().ShowSeq) }
+
+// PushText types text into the focused field.
+func PushText(s string) { softkb.Default.PushText(s) }
+
+// PushKey sends an editing key: 1 Backspace, 2 Delete, 3 Enter, 4 Left,
+// 5 Right, 6 Home, 7 End, 8 Escape. It reports false for an unknown key or
+// when no field has the focus.
+func PushKey(code int) bool { return softkb.Default.PushKey(softkb.Key(code)) }
+
+// SetKeyboardInset reports the height in device pixels that the keyboard
+// covers at the bottom of the window; 0 when it is hidden.
+func SetKeyboardInset(px int) { softkb.Default.SetInset(px) }
 
 // Dummy forces the package to be linked; ebitenmobile needs an exported function.
 func Dummy() {}

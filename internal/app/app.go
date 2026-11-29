@@ -16,6 +16,7 @@ import (
 	"github.com/mefoxdev/vide-formats/vimg"
 	"github.com/mefoxdev/vimg/internal/input"
 	"github.com/mefoxdev/vimg/internal/layout"
+	"github.com/mefoxdev/vimg/internal/softkb"
 	"github.com/mefoxdev/vimg/internal/ui"
 )
 
@@ -44,6 +45,7 @@ type App struct {
 
 	dir  string // folder the dialogs start in
 	w, h int    // logical window size
+	k    int    // device pixels per logical pixel (0 until the first LayoutF)
 	pref layout.Pref
 	lay  layout.Layout
 
@@ -118,6 +120,7 @@ func (s *App) LayoutF(outW, outH float64) (float64, float64) {
 		scale = ebiten.Monitor().DeviceScaleFactor()
 	}
 	k := UIScale(scale)
+	s.k = k
 	w, h := int(outW*scale)/k, int(outH*scale)/k
 	s.w, s.h = w, h
 	return float64(w), float64(h)
@@ -146,6 +149,7 @@ func (s *App) Update() error {
 		return ebiten.Termination
 	}
 	s.frame()
+	s.liftForKeyboard(u.PublishKeyboard())
 	if s.vimg.open() {
 		if t := s.title(); t != s.lastTitle {
 			s.lastTitle = t
@@ -153,6 +157,29 @@ func (s *App) Update() error {
 		}
 	}
 	return nil
+}
+
+// kbMargin is the gap kept between a lifted text field and the keyboard.
+const kbMargin = 8
+
+// liftForKeyboard moves the UI up, from the next frame on, when the on-screen
+// keyboard would cover the focused text field (field is its rectangle in UI
+// coordinates, empty when no field has the focus).
+func (s *App) liftForKeyboard(field image.Rectangle) {
+	if field.Empty() {
+		s.ui.Lift = 0
+		return
+	}
+	s.ui.Lift = softkb.Lift(field.Min.Y, field.Max.Y, s.h, insetLogical(softkb.Default.Inset(), s.k), kbMargin)
+}
+
+// insetLogical converts a height in device pixels to logical pixels, rounding
+// up so the keyboard is never under-counted.
+func insetLogical(px, k int) int {
+	if px <= 0 {
+		return 0
+	}
+	return (px + max(k, 1) - 1) / max(k, 1)
 }
 
 func (s *App) title() string {
@@ -183,7 +210,7 @@ func (s *App) pollTouch() {
 	ts := make([]input.Touch, 0, len(ids))
 	for _, id := range ids {
 		x, y := ebiten.TouchPosition(id)
-		ts = append(ts, input.Touch{ID: int(id), Pos: image.Pt(x, y)})
+		ts = append(ts, input.Touch{ID: int(id), Pos: image.Pt(x, y+s.ui.Lift)})
 	}
 	s.handleTouches(ts)
 }

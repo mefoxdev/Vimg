@@ -10,6 +10,13 @@ build/android/app/build/
 build/android/app/libs/
 build/android/build/
 
+*.apk
+*.aab
+*.aar
+*.so
+.gradle/
+local.properties
+
 # Editors and scratch
 .idea/
 .vscode/

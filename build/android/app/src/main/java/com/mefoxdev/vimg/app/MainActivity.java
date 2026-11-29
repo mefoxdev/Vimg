@@ -4,6 +4,11 @@ import android.app.Activity;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.inputmethod.InputMethodManager;
 import android.provider.OpenableColumns;
 import android.database.Cursor;
 
@@ -17,7 +22,25 @@ import com.mefoxdev.vimg.mobile.Mobile;
 
 /** Hosts the Ebitengine view; the Go side is the Vimg editor. */
 public class MainActivity extends Activity {
+    private static final long POLL_MS = 50;
+
     private EbitenView view;
+    private KeyboardAwareLayout root;
+    private SoftKeyboardView keys;
+    private InputMethodManager imm;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private boolean keyboardWanted;
+    private boolean lastNumeric;
+    private long lastSeq = -1;
+
+    /** Follows the Go side: shows the keyboard while a text field has the focus, hides it otherwise. */
+    private final Runnable poll = new Runnable() {
+        @Override
+        public void run() {
+            syncKeyboard();
+            handler.postDelayed(this, POLL_MS);
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -30,8 +53,19 @@ public class MainActivity extends Activity {
         }
         dir.mkdirs();
         Mobile.setFilesDir(dir.getAbsolutePath());
+        imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
         view = new EbitenView(this);
-        setContentView(view);
+        keys = new SoftKeyboardView(this);
+        root = new KeyboardAwareLayout(this);
+        root.addView(view, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        root.addView(keys, new ViewGroup.LayoutParams(1, 1));
+        root.setInsetListener(new KeyboardAwareLayout.InsetListener() {
+            @Override
+            public void onKeyboardInset(int px) {
+                Mobile.setKeyboardInset(px);
+            }
+        });
+        setContentView(root);
         open(getIntent());
     }
 
@@ -77,9 +111,44 @@ public class MainActivity extends Activity {
         Mobile.openFile(out.getAbsolutePath());
     }
 
+    private void syncKeyboard() {
+        boolean wants = Mobile.wantsText();
+        if (wants) {
+            boolean numeric = Mobile.textNumeric();
+            long seq = Mobile.showSeq();
+            boolean first = !keyboardWanted;
+            if (first || numeric != lastNumeric) {
+                keyboardWanted = true;
+                lastNumeric = numeric;
+                keys.setNumeric(numeric);
+                root.setKeyboardExpected(true);
+                keys.requestFocus();
+                imm.restartInput(keys);
+                imm.showSoftInput(keys, 0);
+            } else if (seq != lastSeq) {
+                keys.requestFocus();
+                imm.showSoftInput(keys, 0);
+            }
+            lastSeq = seq;
+        } else if (keyboardWanted) {
+            hideKeyboard();
+        }
+    }
+
+    private void hideKeyboard() {
+        keyboardWanted = false;
+        imm.hideSoftInputFromWindow(keys.getWindowToken(), 0);
+        root.setKeyboardExpected(false);
+        view.requestFocus();
+    }
+
     @Override
     protected void onPause() {
         super.onPause();
+        handler.removeCallbacks(poll);
+        if (keyboardWanted) {
+            hideKeyboard();
+        }
         view.suspendGame();
     }
 
@@ -87,5 +156,6 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         view.resumeGame();
+        handler.post(poll);
     }
 }
