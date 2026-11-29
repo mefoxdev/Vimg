@@ -64,6 +64,11 @@ func runUISession(t *testing.T, seed int64, steps int) {
 	sz := sizes[r.Intn(len(sizes))]
 	touch := r.Intn(2) == 0
 	s := newUIApp(t, sz)
+	// Random clicks reach the file dialogs. They must never be able to browse
+	// to, or write into, the real file system: the dialog is closed right after
+	// the frame that opened it, the folder is reset, and HOME is a temp folder.
+	root := s.dir
+	t.Setenv("HOME", root)
 	s.touchMode = touch
 	s.pref = []layout.Pref{layout.Auto, layout.ForceHorizontal, layout.ForceVertical, layout.ForceCombined}[r.Intn(4)]
 	setMetrics(touch)
@@ -103,13 +108,15 @@ func runUISession(t *testing.T, seed int64, steps int) {
 				p := tg.r.Min.Add(tg.r.Size().Div(2))
 				note("tap %q at %v", tg.name, p)
 				s.handleTouches([]input.Touch{{ID: 99, Pos: p}})
-				s.ui.Clear()
-				s.frame()
-				s.ui.Clear()
-				s.handleTouches(nil)
-				s.frame()
-				s.ui.Clear()
-				s.handleTouches(nil)
+				for j := 0; j < 3; j++ {
+					s.ui.Clear()
+					s.frame()
+					if s.dlg != nil {
+						s.closeDialog()
+					}
+					s.dir = root
+					s.handleTouches(nil)
+				}
 			}
 		case k < 6: // mouse
 			p := pt()
@@ -201,12 +208,12 @@ func runUISession(t *testing.T, seed int64, steps int) {
 			case 16:
 				s.vimgFail(v.ed.MoveLayer(v.frame, v.layer, r.Intn(len(v.layers()))))
 			case 17:
-				if !s.saveTo(filepath.Join(s.dir, "f.vimg")) {
+				if !s.saveTo(filepath.Join(root, "f.vimg")) {
 					t.Fatal("save failed")
 				}
 			case 18:
 				s.vimg.force = true
-				s.openFile(filepath.Join(s.dir, "f.vimg"))
+				s.openFile(filepath.Join(root, "f.vimg"))
 				s.vimg.force = false
 			case 19:
 				v.ed.FlipH(v.frame, v.layer)
@@ -232,6 +239,10 @@ func runUISession(t *testing.T, seed int64, steps int) {
 			note("structure edit")
 		}
 		s.frame()
+		if s.dlg != nil {
+			s.closeDialog()
+		}
+		s.dir = root
 		if err := checkApp(s); err != nil {
 			t.Fatalf("seed %d frame %d: %v\nlast events:\n  %s", seed, i, err, strings.Join(log, "\n  "))
 		}
