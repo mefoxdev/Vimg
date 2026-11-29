@@ -272,7 +272,8 @@ func (s *App) exportVimgPNG() bool {
 		return false
 	}
 	v.finishStroke()
-	if v.path == "" {
+	host := s.exporter()
+	if v.path == "" && host == nil {
 		s.Logf("Save the image first: the PNG is written next to the .vimg file.")
 		return false
 	}
@@ -288,6 +289,10 @@ func (s *App) exportVimgPNG() bool {
 	if err != nil {
 		s.Logf("Export failed: %v", err)
 		return false
+	}
+	if host != nil {
+		name := strings.TrimSuffix(v.name(), filepath.Ext(v.name())) + ".png"
+		return s.exportViaHost(host, name, what, data)
 	}
 	out, err := s.writeExport(v.path, data)
 	if err != nil {

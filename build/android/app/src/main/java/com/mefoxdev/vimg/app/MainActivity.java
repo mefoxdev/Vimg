@@ -2,6 +2,7 @@ package com.mefoxdev.vimg.app;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -53,6 +54,8 @@ public class MainActivity extends Activity {
         }
         dir.mkdirs();
         Mobile.setFilesDir(dir.getAbsolutePath());
+        // Exported PNG files go to the gallery (Pictures/Vimg), not to the app folder.
+        Mobile.setExporter(new PngExporter(this));
         imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
         view = new EbitenView(this);
         keys = new SoftKeyboardView(this);
@@ -109,6 +112,15 @@ public class MainActivity extends Activity {
             return;
         }
         Mobile.openFile(out.getAbsolutePath());
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == PngExporter.REQUEST_STORAGE) {
+            // on a grant the editor repeats the export that waited
+            Mobile.exportPermission(grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED);
+        }
     }
 
     private void syncKeyboard() {

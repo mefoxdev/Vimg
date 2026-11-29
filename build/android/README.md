@@ -18,6 +18,10 @@ can be reached from a PC with `adb push image.vimg /sdcard/Android/data/com.mefo
 A `.png` or `.vimg` opened from another app (VIEW intent) is copied into the
 cache and opened; Save As then asks where to put the `.vimg`.
 
+Export: PNG files are published to the gallery, `Pictures/Vimg/` (MediaStore; Android 7-9 asks for the
+storage permission at the first export). The `.vimg` folder is not visible to file managers on Android 11+.
+See docs/BUILD.md, Where files are.
+
 Keyboard: `MainActivity` shows the Android keyboard while a Vimg text field has the
 focus (`SoftKeyboardView`, `KeyboardAwareLayout`); see docs/BUILD.md, On-screen keyboard.
 

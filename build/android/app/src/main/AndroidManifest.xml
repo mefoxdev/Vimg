@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- No INTERNET and no storage permissions: images live in the app's own folders,
-         and files opened from other apps are copied in through the intent. -->
+    <!-- No INTERNET. Images live in the app's own folders; files opened from other apps are
+         copied in through the intent. Exported PNG files go to Pictures/Vimg through MediaStore
+         (no permission on Android 10+). Only Android 7-9 needs the storage permission for that. -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
     <uses-feature android:glEsVersion="0x00020000" android:required="true" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <application

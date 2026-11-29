@@ -67,5 +67,30 @@ func PushKey(code int) bool { return softkb.Default.PushKey(softkb.Key(code)) }
 // covers at the bottom of the window; 0 when it is hidden.
 func SetKeyboardInset(px int) { softkb.Default.SetInset(px) }
 
+// Export bridge. On Android the exported PNG is published to the shared
+// gallery (Pictures/Vimg) by the host app; the app folder with the .vimg files
+// is not reachable from file managers.
+
+// Exporter is implemented by the host app. ExportPNG stores the PNG and returns
+// the place to show to the user ("Pictures/Vimg/sprite.png"); "permission:" if
+// it asked for the storage permission and wrote nothing yet (the answer comes
+// with ExportPermission); "error:<message>" on failure.
+type Exporter interface {
+	ExportPNG(name string, data []byte) string
+}
+
+// SetExporter installs the host's exporter (before the view starts).
+func SetExporter(e Exporter) {
+	if e == nil {
+		game.SetExporter(nil)
+		return
+	}
+	game.SetExporter(e)
+}
+
+// ExportPermission reports the user's answer to the storage permission the
+// host requested for an export (Android 7-9). A grant repeats the export.
+func ExportPermission(granted bool) { game.ExportPermission(granted) }
+
 // Dummy forces the package to be linked; ebitenmobile needs an exported function.
 func Dummy() {}

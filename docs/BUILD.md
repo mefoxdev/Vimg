@@ -65,7 +65,23 @@ Environment (explicit variables always win; `build/android.sh` falls back to the
 Result: `dist/vimg-<version>-debug.apk` (debug-signed), with
 `libgojni.so` for arm64-v8a, armeabi-v7a, x86 and x86_64 (about 48 MB).
 Install with `adb install -r`. Images go to
-`/sdcard/Android/data/com.mefoxdev.vimg/files/`; see `build/android/README.md`.
+`/sdcard/Android/data/com.mefoxdev.vimg/files/`, exported PNG to `Pictures/Vimg` (below); see `build/android/README.md`.
+
+### Where files are (Android)
+
+- `.vimg` documents: `/sdcard/Android/data/com.mefoxdev.vimg/files/`. Since Android 11 file
+  managers cannot open `Android/data`; use `adb pull`/`adb push` or open a `.vimg` from another
+  app (VIEW intent; it is copied into the app cache and Save As asks where to put it).
+- Exported PNG (Export PNG, frame 0 or the sheet): the shared gallery, `Pictures/Vimg/<name>.png`,
+  visible in the Gallery/Photos app and in file managers. Repeated exports of the same image in
+  one session replace that file; a name taken by another file gets a suffix.
+- Export bridge: `mobile.Exporter` (`ExportPNG(name, data) string`, implemented by `PngExporter`
+  in Java) is installed with `mobile.SetExporter`; `internal/app` then publishes through it instead
+  of writing next to the `.vimg` (desktop is unchanged). Android 10+ uses `MediaStore.Images`
+  (`RELATIVE_PATH=Pictures/Vimg`, `IS_PENDING`), no permission. Android 7-9 writes to the public
+  Pictures folder and scans it; the manifest has `WRITE_EXTERNAL_STORAGE` with
+  `maxSdkVersion="28"`, requested at run time on the first export. The editor repeats the export
+  after a grant (`mobile.ExportPermission(true)`) and shows "No storage permission" after a refusal.
 
 ### On-screen keyboard
 

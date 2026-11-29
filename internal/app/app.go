@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"log"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/hajimehoshi/ebiten/v2"
@@ -42,6 +43,11 @@ type App struct {
 	vimgPrefs vimgPrefs
 	vimgOut   map[string]string // .vimg -> PNG its Export PNG wrote this session
 	prefsFile string
+
+	hostMu     sync.Mutex // guards host, permResult (set from the host app's threads)
+	host       Exporter
+	permResult int  // 1 granted, -1 denied: the host's answer to a permission request
+	exportWait bool // an export waits for the storage permission
 
 	dir  string // folder the dialogs start in
 	w, h int    // logical window size
@@ -151,6 +157,7 @@ func (s *App) Update() error {
 	if s.quit {
 		return ebiten.Termination
 	}
+	s.pollExportPermission()
 	s.frame()
 	s.liftForKeyboard(u.PublishKeyboard())
 	if s.vimg.open() {

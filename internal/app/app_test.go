@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -1890,5 +1891,98 @@ func TestTouchStartPageListsRecentFiles(t *testing.T) {
 	}
 	if n := len(s2.recentFiles()); n != 0 {
 		t.Fatalf("missing files listed: %d", n)
+	}
+}
+
+// fakeHost is a host-side exporter for the tests.
+type fakeHost struct {
+	replies []string // one per call; the last one repeats
+	names   []string
+	data    [][]byte
+}
+
+func (f *fakeHost) ExportPNG(name string, data []byte) string {
+	f.names = append(f.names, name)
+	f.data = append(f.data, data)
+	i := len(f.names) - 1
+	if i >= len(f.replies) {
+		i = len(f.replies) - 1
+	}
+	return f.replies[i]
+}
+
+func TestHostExport(t *testing.T) {
+	s := newTestApp(t)
+	h := &fakeHost{replies: []string{"Pictures/Vimg/sprite.png"}}
+	s.SetExporter(h)
+	openNew(t, s, 4, 4)
+	if !saveIn(t, s, "sprite.vimg") || !s.exportVimgPNG() {
+		t.Fatal("export")
+	}
+	if len(h.names) != 1 || h.names[0] != "sprite.png" {
+		t.Fatalf("host calls %v", h.names)
+	}
+	if img, err := png.Decode(bytes.NewReader(h.data[0])); err != nil || img.Bounds().Dx() != 4 {
+		t.Fatalf("png: %v", err)
+	}
+	if !strings.Contains(s.msg, "to Pictures/Vimg/sprite.png") {
+		t.Fatalf("status %q", s.msg)
+	}
+	if _, err := os.Stat(filepath.Join(s.dir, "sprite.png")); err == nil {
+		t.Fatal("nothing must be written next to the document")
+	}
+	// sheet through the host too; an unsaved image needs no file
+	s.vimg.ed.AddFrame(1)
+	s.vimg.sheet = true
+	if !s.exportVimgPNG() || !strings.Contains(s.msg, "sheet of 2 frames") {
+		t.Fatalf("sheet: %q", s.msg)
+	}
+	if img, _ := png.Decode(bytes.NewReader(h.data[1])); img.Bounds().Dx() != 8 {
+		t.Fatal("sheet width")
+	}
+	s.vimg.force = true
+	openNew(t, s, 2, 2)
+	if !s.exportVimgPNG() || h.names[2] != "untitled.png" {
+		t.Fatalf("untitled: %v", h.names)
+	}
+}
+
+func TestHostExportError(t *testing.T) {
+	s := newTestApp(t)
+	s.SetExporter(&fakeHost{replies: []string{"error: disk full"}})
+	openNew(t, s, 4, 4)
+	if s.exportVimgPNG() || !strings.Contains(s.msg, "Export failed: disk full") {
+		t.Fatalf("status %q", s.msg)
+	}
+}
+
+func TestHostExportPermission(t *testing.T) {
+	s := newTestApp(t)
+	h := &fakeHost{replies: []string{"permission:", "Pictures/Vimg/sprite.png"}}
+	s.SetExporter(h)
+	openNew(t, s, 4, 4)
+	if s.exportVimgPNG() || !s.exportWait || !strings.Contains(s.msg, "permission") {
+		t.Fatalf("first export: %q", s.msg)
+	}
+	// granted: the export repeats by itself
+	s.ExportPermission(true)
+	s.pollExportPermission()
+	if len(h.names) != 2 || s.exportWait || !strings.Contains(s.msg, "Exported") {
+		t.Fatalf("after grant: calls %d, %q", len(h.names), s.msg)
+	}
+	// denied: a clear message, no retry
+	h2 := &fakeHost{replies: []string{"permission:"}}
+	s.SetExporter(h2)
+	s.exportVimgPNG()
+	s.ExportPermission(false)
+	s.pollExportPermission()
+	if len(h2.names) != 1 || s.exportWait || !strings.Contains(s.msg, "No storage permission") {
+		t.Fatalf("after refusal: calls %d, %q", len(h2.names), s.msg)
+	}
+	// an answer nobody waits for does nothing
+	s.ExportPermission(true)
+	s.pollExportPermission()
+	if len(h2.names) != 1 {
+		t.Fatal("retry without a waiting export")
 	}
 }
