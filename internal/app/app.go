@@ -7,7 +7,9 @@ import (
 	"image"
 	"io/fs"
 	"log"
+	"os"
 	"path/filepath"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -162,11 +164,23 @@ func UIScale(density float64) int {
 	return max(int(density+0.5), 1)
 }
 
-// Draw replays the UI built in Update.
-func (s *App) Draw(dst *ebiten.Image) { s.ui.Render(dst) }
+// Draw replays the UI built in Update. A panic while drawing is logged and
+// skipped: the frame stays as it was.
+func (s *App) Draw(dst *ebiten.Image) {
+	defer s.survive("draw")
+	s.ui.Render(dst)
+}
 
-// Update builds the UI for this frame and handles interaction.
-func (s *App) Update() error {
+// Update builds the UI for this frame and handles interaction. A panic inside
+// is not allowed to end the program silently: it is written to the crash log
+// next to the settings, shown as a toast, and the editor state is put back in
+// order so the next frame can run.
+func (s *App) Update() (err error) {
+	defer s.survive("update")
+	return s.update()
+}
+
+func (s *App) update() error {
 	u := s.ui
 	u.Begin()
 	s.pollTouch()
@@ -404,3 +418,57 @@ func (s *App) SetDir(dir string) {
 // OpenFile opens a .vimg or .png file (asking first if the open image has
 // unsaved changes). It reports whether it was opened at once.
 func (s *App) OpenFile(file string) bool { return s.openFile(file) }
+
+// crashLogPath is the file the panics are written to: next to the settings (or
+// the images when there is no settings folder).
+func (s *App) crashLogPath() string {
+	switch {
+	case s.prefsFile != "":
+		return filepath.Join(filepath.Dir(s.prefsFile), "vimg-crash.log")
+	case s.dir != "":
+		return filepath.Join(s.dir, ".vimg-crash.log")
+	}
+	return ""
+}
+
+// survive is deferred around a frame. It recovers a panic, logs it with the
+// stack, tells the user and repairs the panel state.
+func (s *App) survive(where string) {
+	p := recover()
+	if p == nil {
+		return
+	}
+	s.reportPanic(where, p, debug.Stack())
+}
+
+func (s *App) reportPanic(where string, p any, stack []byte) {
+	text := fmt.Sprintf("%s panic in %s: %v\n%s\n", time.Now().Format(time.RFC3339), where, p, stack)
+	if f := s.crashLogPath(); f != "" {
+		if err := os.MkdirAll(filepath.Dir(f), 0o755); err == nil {
+			if fh, err := os.OpenFile(f, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+				if st, err := fh.Stat(); err == nil && st.Size() > 256<<10 {
+					fh.Truncate(0) // keep the log small
+				}
+				fh.WriteString(text)
+				fh.Close()
+			}
+		}
+	}
+	log.Print(text)
+	s.Logf("Internal error (%v). It was logged in vimg-crash.log; please report it.", p)
+	// Put the panel back in order: drop the gesture in progress, then re-clamp
+	// the selections. The repair itself must not panic again.
+	func() {
+		defer func() { recover() }()
+		v := &s.vimg
+		if v.open() {
+			v.cancelDrag()
+			v.gesture = gestBlocked
+			v.sel = nil
+			v.clamp()
+		}
+		if s.ui != nil {
+			s.ui.Clear()
+		}
+	}()
+}

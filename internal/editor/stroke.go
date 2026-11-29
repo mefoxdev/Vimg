@@ -16,9 +16,14 @@ type pixelCmd struct {
 }
 
 func (c *pixelCmd) apply(d *vimg.Doc, vals []byte) {
-	pix := d.Frames[c.frame].Layers[c.layer].Pix
+	l := d.Layer(c.frame, c.layer)
+	if l == nil {
+		return // the document no longer has this layer: nothing to restore
+	}
 	for k, i := range c.idx {
-		pix[i] = vals[k]
+		if i >= 0 && int(i) < len(l.Pix) && k < len(vals) {
+			l.Pix[i] = vals[k]
+		}
 	}
 }
 
@@ -31,7 +36,7 @@ func (c *pixelCmd) Do(d *vimg.Doc) {
 
 func (c *pixelCmd) Undo(d *vimg.Doc) {
 	c.apply(d, c.old)
-	if c.addedColor {
+	if c.addedColor && len(d.Palette) > 1 {
 		d.Palette = d.Palette[:len(d.Palette)-1]
 	}
 }
@@ -66,7 +71,10 @@ func (e *Editor) BeginStroke(frame, layer int, sel *Selection) (*Stroke, error) 
 	if sel != nil && !sel.Matches(d, frame, layer) {
 		sel = nil
 	}
-	return &Stroke{e: e, frame: frame, layer: layer, pix: l.Pix, w: d.W, h: d.H, sel: sel, pos: map[int32]int{}}, nil
+	e.CancelStroke() // one open stroke at a time
+	st := &Stroke{e: e, frame: frame, layer: layer, pix: l.Pix, w: d.W, h: d.H, sel: sel, pos: map[int32]int{}}
+	e.open = st
+	return st, nil
 }
 
 // EraseIndex returns the palette index the eraser writes: the first fully
@@ -201,6 +209,10 @@ func (s *Stroke) Changed() int { return len(s.idx) }
 func (s *Stroke) undoPalette() {
 	if s.paletteAdded {
 		d := s.e.Doc
+		if len(d.Palette) <= 1 {
+			s.paletteAdded = false
+			return
+		}
 		d.Palette = d.Palette[:len(d.Palette)-1]
 		s.paletteAdded = false
 	}
@@ -225,6 +237,13 @@ func (s *Stroke) Reset() {
 func (s *Stroke) Cancel() {
 	s.Reset()
 	s.closed = true
+	s.release()
+}
+
+func (s *Stroke) release() {
+	if s.e.open == s {
+		s.e.open = nil
+	}
 }
 
 // Commit closes the stroke and records its changes as one undo step. It
@@ -235,6 +254,7 @@ func (s *Stroke) Commit() bool {
 		return false
 	}
 	s.closed = true
+	s.release()
 	d := s.e.Doc
 	cmd := &pixelCmd{frame: s.frame, layer: s.layer}
 	order := make([]int, len(s.idx))

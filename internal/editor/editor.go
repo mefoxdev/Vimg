@@ -13,13 +13,24 @@ import (
 type Editor struct {
 	Doc  *vimg.Doc
 	Hist *History
+	open *Stroke // the stroke being drawn, if any
+}
+
+// CancelStroke reverts and closes the open stroke, if there is one. Every
+// history step (Undo, Redo and each edit) does this first: a stroke writes into
+// the document outside the history, so it must not outlive a change of the
+// document under it.
+func (e *Editor) CancelStroke() {
+	if s := e.open; s != nil {
+		s.Cancel()
+	}
 }
 
 // NewEditor wraps d with an empty history. d must be valid.
 func NewEditor(d *vimg.Doc) *Editor { return &Editor{Doc: d, Hist: NewHistory()} }
 
-func (e *Editor) Undo() bool { return e.Hist.Undo(e.Doc) }
-func (e *Editor) Redo() bool { return e.Hist.Redo(e.Doc) }
+func (e *Editor) Undo() bool { e.CancelStroke(); return e.Hist.Undo(e.Doc) }
+func (e *Editor) Redo() bool { e.CancelStroke(); return e.Hist.Redo(e.Doc) }
 
 // fnCmd is a command made of two functions.
 type fnCmd struct {
@@ -32,6 +43,7 @@ func (c *fnCmd) Undo(d *vimg.Doc) { c.undo(d) }
 func (c *fnCmd) Cost() int        { return c.cost }
 
 func (e *Editor) run(do, undo func(d *vimg.Doc), cost int) {
+	e.CancelStroke()
 	e.Hist.Do(e.Doc, &fnCmd{do, undo, cost})
 }
 
@@ -350,6 +362,7 @@ func (e *Editor) SetColor(i int, c color.NRGBA) error {
 // the indices above i move down by one, so nothing else changes its color.
 // The last color cannot be removed.
 func (e *Editor) RemoveColor(i int) error {
+	e.CancelStroke()
 	d := e.Doc
 	if i < 0 || i >= len(d.Palette) {
 		return vimg.ErrRange
@@ -487,6 +500,7 @@ func (e *Editor) RemoveAnim(i int) error {
 // ---- layer transforms (each is one undo step, stored as a pixel diff) ----
 
 func (e *Editor) transform(frame, layer int, fn func(w, h int, src, dst []byte) error) error {
+	e.CancelStroke()
 	d := e.Doc
 	l := d.Layer(frame, layer)
 	if l == nil {
@@ -600,6 +614,7 @@ func (e *Editor) Shift(frame, layer, dx, dy int) error {
 // to the canvas (transparent pixels overwrite their destination too). It
 // returns the moved selection, or nil if nothing of it is left on the canvas. The palette needs a fully transparent color.
 func (e *Editor) MoveSelection(sel *Selection, dx, dy int) (*Selection, error) {
+	e.CancelStroke()
 	d := e.Doc
 	if sel == nil || d.Layer(sel.Frame, sel.Layer) == nil || sel.W != d.W || sel.H != d.H {
 		return nil, vimg.ErrRange
@@ -646,6 +661,7 @@ func (e *Editor) MoveSelection(sel *Selection, dx, dy int) (*Selection, error) {
 // forms (it must be a solid rectangle without gaps). It reports false, with no
 // change, when the selection is the whole canvas or empty.
 func (e *Editor) Crop(sel *Selection) (bool, error) {
+	e.CancelStroke()
 	d := e.Doc
 	if sel == nil || sel.W != d.W || sel.H != d.H {
 		return false, vimg.ErrRange
