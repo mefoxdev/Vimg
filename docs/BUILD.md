@@ -62,7 +62,7 @@ Environment (explicit variables always win; `build/android.sh` falls back to the
 `GOTOOLCHAIN` matters because gomobile writes a `go 1.N` line from the Go that built
 `ebitenmobile`; with an older local Go the bind fails with "toolchain not available".
 
-Result: `build/android/app/build/outputs/apk/debug/app-debug.apk` (debug-signed), with
+Result: `dist/vimg-<version>-debug.apk` (debug-signed), with
 `libgojni.so` for arm64-v8a, armeabi-v7a, x86 and x86_64 (about 48 MB).
 Install with `adb install -r`. Images go to
 `/sdcard/Android/data/com.mefoxdev.vimg/files/`; see `build/android/README.md`.

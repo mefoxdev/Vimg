@@ -5,7 +5,7 @@ editor). The Go side is built into `app/libs/vimglib.aar` by `build/android.sh`;
 this folder holds only the wrapper (`MainActivity`).
 
 Build (from the repo root): `build/android.sh` (prerequisites: docs/BUILD.md).
-Result: `build/android/app/build/outputs/apk/debug/app-debug.apk`.
+Result: `dist/vimg-<version>-debug.apk`.
 
 Gradle wrapper (Gradle 8.7) is committed: `./gradlew assembleDebug` works from this
 folder once `app/libs/vimglib.aar` exists (`build/android.sh -aar-only`).

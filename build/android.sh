@@ -63,4 +63,7 @@ else
 	exit 2
 fi
 (cd "$ROOT/build/android" && "$GRADLE" -PvimgVersion="$VERSION" assembleDebug) || die "gradle failed"
-echo "  -> $ROOT/build/android/app/build/outputs/apk/debug/app-debug.apk"
+APK=$ROOT/build/android/app/build/outputs/apk/debug/app-debug.apk
+mkdir -p "$DIST"
+mv -f "$APK" "$DIST/vimg-$VERSION-debug.apk" || die "cannot move the APK to $DIST"
+echo "  -> $DIST/vimg-$VERSION-debug.apk"
