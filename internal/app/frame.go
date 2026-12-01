@@ -31,8 +31,11 @@ func (s *App) frame() {
 	s.globalKeys()
 	var restore func()
 	wasOpen := s.dlg != nil
+	menuWasOpen := v.refMenuOpen
 	if s.dlg != nil {
 		restore = u.Mute() // the dialog takes all input
+	} else if menuWasOpen {
+		restore = u.Mute()
 	}
 	if !v.open() {
 		s.drawEmpty(l.Window)
@@ -42,6 +45,13 @@ func (s *App) frame() {
 	s.drawToast(l.Window)
 	if restore != nil { // the dialog was already open when the frame began
 		restore()
+	}
+	if s.dlg == nil && v.open() && v.refMenuOpen {
+		if !menuWasOpen {
+			// The press that opened the menu belongs to its thumbnail.
+			u.Pressed, u.RightPressed = false, false
+		}
+		s.drawReferenceMenu(l.Window, menuWasOpen)
 	}
 	if s.dlg != nil {
 		if !wasOpen {

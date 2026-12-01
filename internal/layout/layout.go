@@ -157,7 +157,7 @@ type Metrics struct {
 
 // Mouse and Touch are the two standard metric sets.
 var (
-	Mouse = Metrics{Bar: 30, Tab: 28, ToolsW: 146, SideW: 236, TimeH: 150, AnimsW: 310, PanelMin: 200}
+	Mouse = Metrics{Bar: 30, Tab: 28, ToolsW: 146, SideW: 236, TimeH: 280, AnimsW: 310, PanelMin: 200}
 	Touch = Metrics{Bar: 44, Tab: 40, ToolsW: 196, SideW: 260, TimeH: 190, AnimsW: 310, PanelMin: 240}
 )
 
@@ -220,7 +220,9 @@ func Compute(size image.Point, k Kind, m Metrics) Layout {
 	body := image.Rect(0, m.Bar, size.X, size.Y)
 	switch k {
 	case Horizontal:
-		timeH := min(m.TimeH, body.Dy()/2)
+		// At the smallest desktop height the animation sequence still needs
+		// its controls; keep at least 230 px for the canvas when possible.
+		timeH := min(m.TimeH, max(body.Dy()/2, body.Dy()-230))
 		l.Timeline = image.Rect(0, size.Y-timeH, size.X, size.Y)
 		mid := image.Rect(0, body.Min.Y, size.X, l.Timeline.Min.Y)
 		toolsW := min(m.ToolsW, mid.Dx()/4)

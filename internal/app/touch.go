@@ -536,7 +536,7 @@ func (s *App) touchLayersTab(c image.Rectangle) {
 }
 
 func (s *App) touchFramesTab(c image.Rectangle) {
-	v := &s.vimg
+	v, u := &s.vimg, s.ui
 	d := v.ed.Doc
 	play := "Play"
 	if v.playing {
@@ -560,19 +560,48 @@ func (s *App) touchFramesTab(c image.Rectangle) {
 			inAnim[f] = true
 		}
 	}
-	s.chipList(2, "frame", rest, len(d.Frames), v.frame, 52, func(i int) (string, bool, color.RGBA) {
-		var m color.RGBA
-		if i == pf {
-			m = markPlay
-		} else if inAnim[i] {
-			m = markAnim
+	p := layout.ChipPager(rest, len(d.Frames), 64, tActH, tgap, tNavW)
+	page := v.pageFor(2, v.frame, p.Pages)
+	if v.tpg[2] < 0 {
+		v.tpg[2] = p.PageOf(v.frame)
+		page = v.tpg[2]
+	}
+	s.nav(2, "frame", p, page)
+	for k := 0; k < p.Per; k++ {
+		i := page*p.Per + k
+		if i >= len(d.Frames) {
+			break
 		}
-		return strconv.Itoa(i), false, m
-	}, func(i int) {
-		v.stopPlay()
-		v.selectFrame(i)
-	})
+		cell := p.Rect(k, tgap).Intersect(rest)
+		if cell.Empty() {
+			continue
+		}
+		s.reg(fmt.Sprintf("frame %d", i), cell)
+		f := d.Frames[i]
+		if u.Hover(cell) && u.Pressed && !v.refHoldConsumed {
+			v.stopPlay()
+			v.selectFrame(i)
+		}
+		if s.tout.Active && s.tout.OnUI && s.tout.Origin.In(cell) && !s.tout.Multi && s.tout.Scroll == (image.Point{}) {
+			if v.refHoldFrame != f {
+				v.refHoldFrame, v.refHoldStart = f, s.tclock
+			}
+			if !v.refHoldConsumed && s.tclock-v.refHoldStart >= .5 {
+				v.openReferenceMenu(f, centerOf(cell))
+				v.refHoldConsumed = true
+			}
+		}
+		s.drawFrameCell(cell, cell, i, i == v.frame, i == pf, inAnim[i])
+	}
+	if s.tout.Released {
+		// The tracker has finished the synthetic press/release of the hold.
+		v.refHoldFrame, v.refHoldConsumed = nil, false
+	} else if !s.tout.Active && !v.refMenuOpen {
+		v.refHoldFrame, v.refHoldConsumed = nil, false
+	}
 }
+
+func centerOf(r image.Rectangle) image.Point { return r.Min.Add(r.Size().Div(2)) }
 
 func (s *App) touchAnimsTab(c image.Rectangle) {
 	v := &s.vimg
@@ -674,6 +703,8 @@ func (s *App) touchPage(r image.Rectangle) {
 		s.touchFrameForm(c)
 	case tpAnim:
 		s.touchAnimForm(c)
+	case tpAnimSteps:
+		s.touchAnimSteps(c)
 	}
 }
 
@@ -804,7 +835,116 @@ func (s *App) touchAnimForm(c image.Rectangle) {
 			}
 		}
 	}
-	s.done(f.next())
+	footer := layout.SplitX(f.next(), 2, tgap)
+	if s.tbtn("anim steps", footer[0], "Visual steps", v.animSel >= 0) {
+		v.animStepSel, v.animStepPage, v.tpage = 0, 0, tpAnimSteps
+	}
+	s.done(footer[1])
+}
+
+// Sequence entries are distinct from source frames: a frame can occur more
+// than once, and moving/removing a step never edits the underlying frame.
+func (s *App) touchAnimSteps(c image.Rectangle) {
+	v, u := &s.vimg, s.ui
+	if v.animSel < 0 || v.animSel >= len(v.ed.Doc.Anims) {
+		v.tpage = tpAnim
+		return
+	}
+	a := v.ed.Doc.Anims[v.animSel]
+	v.animStepSel = min(max(v.animStepSel, 0), len(a.Frames)-1)
+	u.Text(image.Rect(c.Min.X, c.Min.Y, c.Max.X, c.Min.Y+36), u.FitText(a.Name+" • sequence (repeats allowed)", float64(c.Dx())), u.Theme.Text)
+	y := c.Min.Y + 40
+	steps := image.Rect(c.Min.X, y, c.Max.X, y+72)
+	per := max((steps.Dx()+tgap)/(68+tgap), 1)
+	navW := 0
+	if len(a.Frames) > per {
+		navW = 48
+		per = max((steps.Dx()-2*navW+tgap)/(68+tgap), 1)
+	}
+	pages := max((len(a.Frames)+per-1)/per, 1)
+	v.animStepPage = min(max(v.animStepPage, 0), pages-1)
+	if navW > 0 {
+		if s.tbtn("step prev", image.Rect(steps.Min.X, y, steps.Min.X+navW, y+72), "‹", v.animStepPage > 0) {
+			v.animStepPage--
+		}
+		if s.tbtn("step next", image.Rect(steps.Max.X-navW, y, steps.Max.X, y+72), "›", v.animStepPage < pages-1) {
+			v.animStepPage++
+		}
+	}
+	grid := image.Rect(steps.Min.X+navW, y, steps.Max.X-navW, y+72)
+	for k := 0; k < per; k++ {
+		i := v.animStepPage*per + k
+		if i >= len(a.Frames) {
+			break
+		}
+		w := (grid.Dx() - (per-1)*tgap) / per
+		r := image.Rect(grid.Min.X+k*(w+tgap), y, grid.Min.X+k*(w+tgap)+w, y+72)
+		s.reg(fmt.Sprintf("step %d", i), r)
+		f := v.ed.Doc.Frames[a.Frames[i]]
+		if u.Hover(r) && u.Pressed && !v.refHoldConsumed {
+			v.animStepSel = i
+		}
+		if s.tout.Active && s.tout.OnUI && s.tout.Origin.In(r) && !s.tout.Multi && s.tout.Scroll == (image.Point{}) {
+			if v.refHoldFrame != f {
+				v.refHoldFrame, v.refHoldStart = f, s.tclock
+			}
+			if !v.refHoldConsumed && s.tclock-v.refHoldStart >= .5 {
+				v.openReferenceMenu(f, centerOf(r))
+				v.refHoldConsumed = true
+			}
+		}
+		s.drawFrameCell(r, r, a.Frames[i], i == v.animStepSel, false, false)
+	}
+	if s.tout.Released {
+		v.refHoldFrame, v.refHoldConsumed = nil, false
+	} else if !s.tout.Active && !v.refMenuOpen {
+		v.refHoldFrame, v.refHoldConsumed = nil, false
+	}
+	y += 80
+	u.Text(image.Rect(c.Min.X, y, c.Max.X, y+24), fmt.Sprintf("Step %d/%d → frame %d", v.animStepSel+1, len(a.Frames), a.Frames[min(v.animStepSel, len(a.Frames)-1)]), u.Theme.TextDim)
+	y += 28
+	for _, row := range [][]struct {
+		name, label string
+		enabled     bool
+		edit        func([]int) []int
+	}{
+		{
+			{"step add", "Add current", len(a.Frames) < vimg.MaxAnimSteps, func(fs []int) []int { return append(fs, v.frame) }},
+			{"step repeat", "Repeat", len(a.Frames) < vimg.MaxAnimSteps, func(fs []int) []int {
+				at := min(v.animStepSel+1, len(fs))
+				return append(fs[:at], append([]int{fs[v.animStepSel]}, fs[at:]...)...)
+			}},
+			{"step remove", "Remove", len(a.Frames) > 1, func(fs []int) []int { return append(fs[:v.animStepSel], fs[v.animStepSel+1:]...) }},
+		},
+		{
+			{"step left", "← Move", v.animStepSel > 0, func(fs []int) []int {
+				fs[v.animStepSel], fs[v.animStepSel-1] = fs[v.animStepSel-1], fs[v.animStepSel]
+				v.animStepSel--
+				return fs
+			}},
+			{"step right", "Move →", v.animStepSel < len(a.Frames)-1, func(fs []int) []int {
+				fs[v.animStepSel], fs[v.animStepSel+1] = fs[v.animStepSel+1], fs[v.animStepSel]
+				v.animStepSel++
+				return fs
+			}},
+			{"step back", "Done", true, nil},
+		},
+	} {
+		cells := layout.SplitX(image.Rect(c.Min.X, y, c.Max.X, y+48), len(row), tgap)
+		for i, action := range row {
+			if s.tbtn(action.name, cells[i], action.label, action.enabled) {
+				if action.edit == nil {
+					v.tpage = tpAnim
+				} else {
+					a.Frames = action.edit(append([]int(nil), a.Frames...))
+					s.vimgFail(v.ed.UpdateAnim(v.animSel, a))
+					v.selectAnim(v.animSel)
+					v.animStepSel = min(v.animStepSel, len(a.Frames)-1)
+				}
+			}
+		}
+		y += 52
+	}
 }
 
 // touchToastRect is where messages appear in the touch interface: the top of

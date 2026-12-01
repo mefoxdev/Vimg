@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/hajimehoshi/ebiten/v2"
-
 	"github.com/mefoxdev/vimg/internal/layout"
 	"github.com/mefoxdev/vimg/internal/ui"
 )
@@ -71,14 +70,19 @@ func (s *App) vimgFrames(r image.Rectangle) {
 
 	// frame strip
 	strip := image.Rect(r.Min.X+4, y+vimgBtnH+6, r.Max.X-4, r.Max.Y-4)
-	total := len(d.Frames) * (vimgCell + 4)
+	if strip.Empty() {
+		return
+	}
+	const cellW = 68
+	cellH := min(72, max(strip.Dy(), 1))
+	total := len(d.Frames) * (cellW + 6)
 	if u.Hover(strip) && u.Wheel != 0 {
 		v.frameScroll -= int(u.Wheel * 60)
 	}
-	if sx := v.frame * (vimgCell + 4); sx < v.frameScroll {
+	if sx := v.frame * (cellW + 6); sx < v.frameScroll {
 		v.frameScroll = sx
-	} else if sx+vimgCell+4 > v.frameScroll+strip.Dx() {
-		v.frameScroll = sx + vimgCell + 4 - strip.Dx()
+	} else if sx+cellW+6 > v.frameScroll+strip.Dx() {
+		v.frameScroll = sx + cellW + 6 - strip.Dx()
 	}
 	v.frameScroll = min(max(v.frameScroll, 0), max(0, total-strip.Dx()))
 	pf := -1
@@ -93,40 +97,20 @@ func (s *App) vimgFrames(r image.Rectangle) {
 		}
 	}
 	for i, f := range d.Frames {
-		cell := image.Rect(strip.Min.X+i*(vimgCell+4)-v.frameScroll, strip.Min.Y, strip.Min.X+i*(vimgCell+4)-v.frameScroll+vimgCell, strip.Min.Y+vimgCell)
-		if cell.Max.X <= strip.Min.X || cell.Min.X >= strip.Max.X {
+		cell := image.Rect(strip.Min.X+i*(cellW+6)-v.frameScroll, strip.Min.Y, strip.Min.X+i*(cellW+6)-v.frameScroll+cellW, strip.Min.Y+cellH)
+		if cell.Max.X <= strip.Min.X || cell.Min.X >= strip.Max.X || cell.Intersect(strip).Empty() {
 			continue
 		}
 		hover := u.Hover(cell) && u.Hover(strip)
+		if hover && u.RightPressed {
+			v.openReferenceMenu(f, image.Pt(u.MX, u.MY))
+		}
 		if hover && u.Pressed {
 			v.stopPlay()
 			v.selectFrame(i)
 		}
 		sel, play, ina := i == v.frame, i == pf, inAnim[i]
-		lbl1, lbl2 := strconv.Itoa(i), u.FitText(f.Name, float64(vimgCell-8))
-		u.Emit(func(dst *ebiten.Image) {
-			sub := ui.Sub(dst, strip)
-			fill := u.Theme.Bg
-			if hover {
-				fill = u.Theme.PanelHead
-			}
-			ui.FillRect(sub, cell, fill)
-			bc := u.Theme.Border
-			if sel {
-				bc = u.Theme.Accent
-			}
-			ui.StrokeRect(sub, cell, bc)
-			if sel {
-				ui.StrokeRect(sub, cell.Inset(1), bc)
-			}
-			if play {
-				ui.FillRect(sub, image.Rect(cell.Min.X, cell.Max.Y-4, cell.Max.X, cell.Max.Y), color.RGBA{0x5c, 0xc9, 0x6b, 0xff})
-			} else if ina {
-				ui.FillRect(sub, image.Rect(cell.Min.X, cell.Max.Y-4, cell.Max.X, cell.Max.Y), color.RGBA{0xe5, 0xa2, 0x4b, 0xff})
-			}
-			u.DrawText(sub, lbl1, float64(cell.Min.X+6), float64(cell.Min.Y+4), u.Theme.Text)
-			u.DrawText(sub, lbl2, float64(cell.Min.X+4), float64(cell.Min.Y+24), u.Theme.TextDim)
-		})
+		s.drawFrameCell(cell, cell.Intersect(strip), i, sel, play, ina)
 	}
 }
 
@@ -245,4 +229,86 @@ func (s *App) vimgAnims(r image.Rectangle) {
 			v.selectAnim(len(d.Anims) - 1)
 		}
 	}
+	if v.animSel < 0 || v.animSel >= len(d.Anims) {
+		return
+	}
+	a := d.Anims[v.animSel]
+	v.animStepSel = min(max(v.animStepSel, 0), len(a.Frames)-1)
+	label, strip, controls := desktopAnimStepRects(r, y, vimgBtnH)
+	if !controls.In(r) {
+		return
+	}
+	u.Text(label, "Sequence (click a step; repeats allowed)", u.Theme.TextDim)
+	const stepW = 48
+	per := max((r.Dx()-16)/(stepW+4), 1)
+	v.animStepPage = min(max(v.animStepPage, 0), max((len(a.Frames)-1)/per, 0))
+	for k := 0; k < per; k++ {
+		i := v.animStepPage*per + k
+		if i >= len(a.Frames) {
+			break
+		}
+		cell := image.Rect(x0+k*(stepW+4), strip.Min.Y, x0+k*(stepW+4)+stepW, strip.Max.Y)
+		if u.Hover(cell) {
+			if u.RightPressed {
+				v.openReferenceMenu(d.Frames[a.Frames[i]], centerOf(cell))
+			} else if u.Pressed {
+				v.animStepSel = i
+			}
+		}
+		s.drawFrameCell(cell, cell.Intersect(r), a.Frames[i], i == v.animStepSel, false, false)
+	}
+	y = controls.Min.Y
+	x = x0
+	stepButton := func(label string, w int, enabled bool) bool {
+		rr := image.Rect(x, y, x+w, y+vimgBtnH)
+		x += w + 3
+		return rr.Max.X <= r.Max.X && u.Button(rr, label, enabled)
+	}
+	if stepButton("‹", 24, v.animStepPage > 0) {
+		v.animStepPage--
+	}
+	if stepButton("›", 24, (v.animStepPage+1)*per < len(a.Frames)) {
+		v.animStepPage++
+	}
+	changed := false
+	fs := append([]int(nil), a.Frames...)
+	if stepButton("+ Current", 72, len(fs) < vimg.MaxAnimSteps) {
+		fs = append(fs, v.frame)
+		changed = true
+	}
+	if stepButton("Repeat", 55, len(fs) < vimg.MaxAnimSteps) {
+		at := min(v.animStepSel+1, len(fs))
+		fs = append(fs[:at], append([]int{fs[min(v.animStepSel, len(fs)-1)]}, fs[at:]...)...)
+		changed = true
+	}
+	if stepButton("←", 24, v.animStepSel > 0) {
+		fs[v.animStepSel], fs[v.animStepSel-1] = fs[v.animStepSel-1], fs[v.animStepSel]
+		v.animStepSel--
+		changed = true
+	}
+	if stepButton("→", 24, v.animStepSel < len(fs)-1) {
+		fs[v.animStepSel], fs[v.animStepSel+1] = fs[v.animStepSel+1], fs[v.animStepSel]
+		v.animStepSel++
+		changed = true
+	}
+	if stepButton("−", 24, len(fs) > 1) {
+		fs = append(fs[:v.animStepSel], fs[v.animStepSel+1:]...)
+		v.animStepSel = min(v.animStepSel, len(fs)-1)
+		changed = true
+	}
+	if changed {
+		a.Frames = fs
+		s.vimgFail(v.ed.UpdateAnim(v.animSel, a))
+		v.selectAnim(v.animSel)
+	}
+}
+
+// Keep the sequence label, thumbnails and controls together. In particular,
+// testing only the thumbnail height would leave the buttons below the panel.
+func desktopAnimStepRects(r image.Rectangle, actionsY, buttonH int) (label, strip, controls image.Rectangle) {
+	y := actionsY + buttonH + 8
+	label = image.Rect(r.Min.X+8, y, r.Max.X, y+18)
+	strip = image.Rect(r.Min.X+8, y+19, r.Max.X-8, y+19+48)
+	controls = image.Rect(r.Min.X+8, strip.Max.Y+4, r.Max.X-8, strip.Max.Y+4+buttonH)
+	return
 }

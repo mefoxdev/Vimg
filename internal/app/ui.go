@@ -610,8 +610,8 @@ func (s *App) vimgCanvas(c image.Rectangle) {
 
 	img := v.tex.main.get(d, v.frame)
 	var onion *ebiten.Image
-	if v.onion && v.frame > 0 {
-		onion = v.tex.onion.get(d, v.frame-1)
+	if ref := v.referenceIndex(); v.onion && ref >= 0 && ref != v.frame {
+		onion = v.tex.onion.get(d, ref)
 	}
 	z := v.zoom
 	dst := v.canvasRect(c)
@@ -660,10 +660,10 @@ func (s *App) vimgCanvas(c image.Rectangle) {
 			op.ColorScale.ScaleAlpha(alpha)
 			sub.DrawImage(im, op)
 		}
+		draw(img, 1)
 		if onion != nil {
 			draw(onion, 0.3)
 		}
-		draw(img, 1)
 		if grid {
 			gc := color.RGBA{0, 0, 0, 0x50}
 			for i := max(v.index(dst.Min.X, vis.Min.X), 0); i <= min(v.index(dst.Min.X, vis.Max.X)+1, d.W); i++ {

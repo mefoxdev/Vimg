@@ -1,14 +1,15 @@
 # Vimg
 
 Pixel-art editor of the ViDe2D platform. Palette images, layers, frames and
-animations, sprite sheets, exact pixels: no smoothing, no interpolation. Files
-are `.vimg` (the format of the ViDe2D runtime), PNG can be imported and
+animations with a visual timeline, sprite sheets, exact pixels: no smoothing, no
+interpolation. Files are `.vimg` (the format of the ViDe2D runtime); PNG can be
 exported. SVG is not supported and not planned.
 
 Desktop (mouse and keyboard) and Android (touch; Open and Save As use the
 system file picker, so `.vimg` and PNG files can be anywhere on the phone), with three layouts that
-follow the window size: horizontal, vertical and combined. Details are in
-[docs/vimg.md](docs/vimg.md).
+follow the window size: horizontal, vertical and combined. The editor keeps
+recovery snapshots of unsaved work. Details are in [docs/vimg.md](docs/vimg.md)
+and [docs/autosave.md](docs/autosave.md).
 
 ## Run
 

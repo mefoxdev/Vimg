@@ -130,22 +130,31 @@ type vimgState struct {
 	filled              bool
 	sel                 *editor.Selection
 
-	zoom         float64
-	view         image.Rectangle // the canvas area of the last frame
-	panX, panY   float64         // canvas center relative to the view center (pixels, fractions allowed)
-	gesture      vimgGesture
-	gestButton   int // 0 left, 1 right, 2 middle (for pans)
-	drag         *vimgDrag
-	grid, onion  bool
-	sheet        bool // "Export PNG" writes the sheet of all frames, not frame 0
-	focus        bool
-	sideScroll   int
-	toolScroll   int
-	frameScroll  int
-	animScroll   int
-	frameCounter int
-	lastCursor   image.Point
-	tip          string // hint of the widget under the pointer, shown in the status line
+	zoom        float64
+	view        image.Rectangle // the canvas area of the last frame
+	panX, panY  float64         // canvas center relative to the view center (pixels, fractions allowed)
+	gesture     vimgGesture
+	gestButton  int // 0 left, 1 right, 2 middle (for pans)
+	drag        *vimgDrag
+	grid, onion bool
+	// nil means the preceding frame; a pointer follows the same frame through
+	// insertions and undo. A deleted reference falls back to Previous.
+	reference       *vimg.Frame
+	refMenuFrame    *vimg.Frame
+	refMenuPos      image.Point
+	refMenuOpen     bool
+	refHoldStart    float64
+	refHoldFrame    *vimg.Frame
+	refHoldConsumed bool
+	sheet           bool // "Export PNG" writes the sheet of all frames, not frame 0
+	focus           bool
+	sideScroll      int
+	toolScroll      int
+	frameScroll     int
+	animScroll      int
+	frameCounter    int
+	lastCursor      image.Point
+	tip             string // hint of the widget under the pointer, shown in the status line
 
 	// animations and the preview player
 	animSel      int    // selected animation, -1 none (kept in step with animSelName)
@@ -155,6 +164,8 @@ type vimgState struct {
 	animMs       int
 	animSeq      string // the sequence as text: "0, 1, 0"
 	animFormFor  int
+	animStepSel  int
+	animStepPage int
 	playing      bool
 	playMs       int
 	playAnim     int // animation index, -1 = all frames at 100 ms
@@ -178,7 +189,8 @@ type vimgState struct {
 	toolScr, clrScr   input.Scroller
 	toolSeen, clrSeen int
 
-	tex vimgTextures
+	tex    vimgTextures
+	thumbs map[*vimg.Frame]frameThumb
 }
 
 // vimgPending is an action (open another image, create one, convert a PNG)
@@ -187,11 +199,12 @@ type vimgState struct {
 type tPage int
 
 const (
-	tpNone  tPage = iota
-	tpColor       // the color mixer in the (enlarged) panel; the canvas stays visible
-	tpLayer       // layer name, opacity, visibility
-	tpFrame       // frame name
-	tpAnim        // animation form
+	tpNone      tPage = iota
+	tpColor           // the color mixer in the (enlarged) panel; the canvas stays visible
+	tpLayer           // layer name, opacity, visibility
+	tpFrame           // frame name
+	tpAnim            // animation form
+	tpAnimSteps       // visual sequence editor
 )
 
 type vimgPending struct {
@@ -219,6 +232,7 @@ func newVimgState(path, title string, d *vimg.Doc, old *vimgState) vimgState {
 	if old != nil {
 		v.tex = old.tex.shared()
 		old.tex.freeDoc()
+		old.freeThumbs()
 	}
 	if v.color >= len(d.Palette) {
 		v.color = 0
@@ -243,6 +257,40 @@ func (v *vimgState) clamp() {
 		v.cancelDrag()
 	}
 	v.syncAnim()
+	if v.reference != nil && v.frameIndex(v.reference) < 0 {
+		v.reference = nil
+	}
+	if v.refMenuOpen && v.frameIndex(v.refMenuFrame) < 0 {
+		v.refMenuOpen = false
+	}
+	for f, thumb := range v.thumbs {
+		if v.frameIndex(f) < 0 {
+			thumb.img.Deallocate()
+			delete(v.thumbs, f)
+		}
+	}
+}
+
+func (v *vimgState) frameIndex(f *vimg.Frame) int {
+	if v.ed == nil || f == nil {
+		return -1
+	}
+	for i, candidate := range v.ed.Doc.Frames {
+		if candidate == f {
+			return i
+		}
+	}
+	return -1
+}
+
+func (v *vimgState) referenceIndex() int {
+	if v.reference != nil {
+		return v.frameIndex(v.reference)
+	}
+	if v.frame > 0 {
+		return v.frame - 1
+	}
+	return -1
 }
 
 func animIndex(d *vimg.Doc, name string) int {
