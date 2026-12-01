@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 
 	"github.com/mefoxdev/vide-formats/projfs"
+	"github.com/mefoxdev/vimg/internal/editor"
 )
 
 // PrefsPath is the settings file in the user's config folder ("" if there is none).
@@ -20,7 +21,7 @@ func PrefsPath() string {
 // loadVimgPrefs reads the Vimg settings; a missing or broken file means the
 // defaults.
 func loadVimgPrefs(path string) vimgPrefs {
-	var p vimgPrefs
+	p := vimgPrefs{Brush: editor.Brush{Size: 1}}
 	if path == "" {
 		return p
 	}
@@ -28,6 +29,10 @@ func loadVimgPrefs(path string) vimgPrefs {
 	if err != nil || len(data) > 64<<10 || json.Unmarshal(data, &p) != nil {
 		return vimgPrefs{}
 	}
+	p.Export = p.Export.normalized() // loaded values are validated
+	p.Brush = p.Brush.Normalized()
+	p.GridSize = min(max(p.GridSize, 1), maxGrid)
+	p.GridMajor = min(max(p.GridMajor, 0), maxGrid)
 	return p
 }
 

@@ -1,0 +1,48 @@
+import os
+from PIL import Image
+# Icons of the brush toggles (round brush, pixel-perfect, symmetry, dither fill)
+# in the three styles. Run it as toggles.py next to gen.py (the .txt copies are
+# the sources). Needs Pillow. It only writes the four files per style.
+here=os.path.dirname(os.path.abspath(__file__))
+src=open(here+'/gen.py').read().split("NAMES=")[0] if os.path.exists(here+'/gen.py') else open(here+'/gen.py.txt').read().split("NAMES=")[0]
+ns={}; exec(src,ns)
+Cv=ns['Cv']; PAL=ns['PAL']
+
+def icon(name,style):
+    n=32 if style=='32' else 16
+    c=Cv(n)
+    mono=style=='mono'
+    W=(255,255,255) if mono else 'W'
+    A=(255,255,255) if mono else 'B'    # accent
+    R=(255,255,255) if mono else 'R'
+    Y=(255,255,255) if mono else 'Y'
+    if name=='round':
+        c.rect(1.5,1.5,14.5,14.5,W,ring=1.5)
+        c.ell(8,8,4.2,4.2,A)
+    elif name=='perfect':
+        for i in range(4):
+            x=2+i*3.2; y=11-i*3.2
+            c.rect(x,y,x+2.4,y+2.4,A)
+        # the removed corner pixel, hollow
+        c.rect(5.2,11,7.6,13.4,R,ring=0.8)
+    elif name=='symm':
+        c.poly([(1.5,3),(6.4,8),(1.5,13)],A)
+        c.poly([(14.5,3),(9.6,8),(14.5,13)],A if mono else 'Bd')
+        c.seg((8,0.8),(8,15.2),1.4,W)
+    elif name=='dither':
+        for j in range(4):
+            for i in range(4):
+                if (i+j)%2==0:
+                    c.rect(1.5+i*3.25,1.5+j*3.25,1.5+i*3.25+3.25,1.5+j*3.25+3.25,A if not mono else W)
+        if not mono:
+            for j in range(4):
+                for i in range(4):
+                    if (i+j)%2==1:
+                        c.rect(1.5+i*3.25,1.5+j*3.25,1.5+i*3.25+3.25,1.5+j*3.25+3.25,'Y')
+    if style=='32': c.outline(PAL['K'])
+    return c
+
+NAMES=['round','perfect','symm','dither']
+for style,d in (('mono','mono'),('16','16'),('32','32')):
+    os.makedirs(f'{here}/{d}',exist_ok=True)
+    for nm in NAMES: icon(nm,style).image().save(f'{here}/{d}/{nm}.png')

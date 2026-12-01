@@ -186,6 +186,14 @@ func (s *App) vimgKeys() {
 		s.vimgUndo()
 	case ctrl && !alt && (ui.KeyRepeat(ebiten.KeyY) || (shift && ui.KeyRepeat(ebiten.KeyZ))):
 		s.vimgRedo()
+	case ctrl && !shift && !alt && just(ebiten.KeyC):
+		s.copySelection()
+	case ctrl && !shift && !alt && just(ebiten.KeyX):
+		s.cutSelection()
+	case ctrl && !shift && !alt && just(ebiten.KeyV):
+		s.pasteClip()
+	case ctrl && !shift && !alt && just(ebiten.KeyD):
+		s.duplicateSelection()
 	case ctrl || alt: // other shortcuts, not ours
 	case just(ebiten.KeyEscape):
 		if v.drag != nil {
@@ -197,6 +205,10 @@ func (s *App) vimgKeys() {
 	case just(ebiten.KeyB):
 		v.filled = !v.filled
 		v.cancelDrag()
+	case ui.KeyRepeat(ebiten.KeyBracketLeft):
+		s.brushSize(-1)
+	case ui.KeyRepeat(ebiten.KeyBracketRight):
+		s.brushSize(1)
 	case just(ebiten.KeyG):
 		v.grid = !v.grid
 	case ui.KeyRepeat(ebiten.KeyComma):
@@ -360,6 +372,7 @@ func (s *App) vimgTools(r image.Rectangle) {
 		rr := image.Rect(r.Min.X+4+cx*(vimgIconBtn+2), col.top+cy*(vimgIconBtn+2), r.Min.X+4+cx*(vimgIconBtn+2)+vimgIconBtn, col.top+cy*(vimgIconBtn+2)+vimgIconBtn)
 		return rr, col.visible(rr)
 	}
+	st := s.iconStyle()
 	icon := func(rr image.Rectangle, ic vimgIcon, active, enabled bool, left, right bool) {
 		hover := u.Hover(rr)
 		u.Emit(func(dst *ebiten.Image) {
@@ -376,7 +389,7 @@ func (s *App) vimgTools(r image.Rectangle) {
 			if !enabled {
 				tc = u.Theme.TextDim
 			}
-			v.tex.icons.draw(dst, ic, rr, tc)
+			v.tex.icons.draw(dst, st, ic, rr, tc, !enabled)
 			if left {
 				ui.FillRect(dst, image.Rect(rr.Min.X+4, rr.Min.Y+2, rr.Max.X-4, rr.Min.Y+4), colLeft)
 			}
@@ -434,6 +447,20 @@ func (s *App) vimgTools(r image.Rectangle) {
 	if other(iconCenter, "Center the canvas.", false, true) {
 		v.centerView()
 	}
+	tRound, tPerfect, tSymm, tDither := s.brushTips()
+	b := s.brush()
+	if other(iconRound, tRound, b.Round, true) {
+		s.toggleRound()
+	}
+	if other(iconPerfect, tPerfect, b.Perfect, true) {
+		s.togglePerfect()
+	}
+	if other(iconSymm, tSymm, b.Sym != editor.SymNone, true) {
+		s.cycleSymmetry()
+	}
+	if other(iconDither, tDither, s.vimgPrefs.Dither, true) {
+		s.toggleDither()
+	}
 	col.y = col.top + ((n+cols-1)/cols)*(vimgIconBtn+2) + 4
 
 	// layer operations and view options
@@ -463,11 +490,58 @@ func (s *App) vimgTools(r image.Rectangle) {
 	act("Rot R", func() error { return e.Rotate90(v.frame, v.layer, true) })
 	act("Rot L", func() error { return e.Rotate90(v.frame, v.layer, false) })
 	act("Clear", func() error { return e.Clear(v.frame, v.layer) })
+	// moving and aligning: the selection if there is one, else the layer
+	run := func(label string, fn func()) {
+		if btn(label, false, false) {
+			fn()
+		}
+	}
+	run("Center", func() { s.alignOp(editor.AlignCenter, editor.AlignCenter) })
+	run("Ctr H", func() { s.alignOp(editor.AlignCenter, editor.AlignKeep) })
+	run("Ctr V", func() { s.alignOp(editor.AlignKeep, editor.AlignCenter) })
+	run("Left", func() { s.alignOp(editor.AlignMin, editor.AlignKeep) })
+	run("Right", func() { s.alignOp(editor.AlignMax, editor.AlignKeep) })
+	run("Top", func() { s.alignOp(editor.AlignKeep, editor.AlignMin) })
+	run("Bottom", func() { s.alignOp(editor.AlignKeep, editor.AlignMax) })
+	run("< 1px", func() { s.nudge(-1, 0) })
+	run("1px >", func() { s.nudge(1, 0) })
+	run("^ 1px", func() { s.nudge(0, -1) })
+	run("v 1px", func() { s.nudge(0, 1) })
+	run("Sel all", s.selectAll)
+	run("Invert", s.invertSelection)
+	run("Autocrop", s.autocrop)
+	run("Copy", s.copySelection)
+	run("Cut", s.cutSelection)
+	run("Paste", s.pasteClip)
+	run("Dupl", s.duplicateSelection)
+	run("Resize", s.askResize)
+	run("Scale", s.askScale)
+	if btn("Brush -", false, false) {
+		s.brushSize(-1)
+	}
+	if btn(fmt.Sprintf("Size %d", s.brush().Size), false, false) {
+		s.brushSize(1 - s.brush().Size) // back to 1
+	}
+	if btn("Brush +", false, false) {
+		s.brushSize(1)
+	}
+	if btn("Sym: "+s.brush().Sym.String(), s.brush().Sym != editor.SymNone, true) {
+		s.cycleSymmetry()
+	}
 	if btn("Grid", v.grid, true) {
 		v.grid = !v.grid
 	}
+	if btn("Grid...", false, false) {
+		s.askGrid()
+	}
 	if btn("Onion", v.onion, true) {
 		v.onion = !v.onion
+	}
+	if btn("Tile", s.tileOn(), true) {
+		s.toggleTile()
+	}
+	if btn("Wrap", s.vimgPrefs.WrapDraw, true) {
+		s.toggleWrap()
 	}
 	if btn("Scroll", !s.vimgPrefs.NoInvertScroll, true) {
 		s.vimgPrefs.NoInvertScroll = !s.vimgPrefs.NoInvertScroll
@@ -617,6 +691,12 @@ func (s *App) vimgCanvas(c image.Rectangle) {
 	dst := v.canvasRect(c)
 	vis := dst.Intersect(c)
 	grid := v.grid && z >= 4
+	gs, major := s.gridSize(), s.gridMajor()
+	tiled := s.tileOn()
+	bgVis := vis // where the checker and the neighbour copies are drawn
+	if tiled {
+		bgVis = c
+	}
 	tile := v.tex.checker()
 	px, py, inside := v.pixelAt(dst, image.Pt(u.MX, u.MY))
 	showCursor := hover && inside && v.gesture != gestPan
@@ -630,6 +710,7 @@ func (s *App) vimgCanvas(c image.Rectangle) {
 	if v.sel != nil {
 		edges = v.selectionEdges(v.sel, off, dst, c, 20000)
 	}
+	sym := s.brush().Sym
 	var preview [][3]int
 	if dr := v.drag; dr != nil && dr.tool.isSelect() {
 		kind := editor.SelectRect
@@ -644,13 +725,14 @@ func (s *App) vimgCanvas(c image.Rectangle) {
 			return
 		}
 		sub := dstImg.SubImage(vis).(*ebiten.Image)
-		x0 := dst.Min.X + floorDiv(vis.Min.X-dst.Min.X, vimgCheckTile)*vimgCheckTile
-		y0 := dst.Min.Y + floorDiv(vis.Min.Y-dst.Min.Y, vimgCheckTile)*vimgCheckTile
-		for ty := y0; ty < vis.Max.Y; ty += vimgCheckTile {
-			for tx := x0; tx < vis.Max.X; tx += vimgCheckTile {
+		subBg := dstImg.SubImage(bgVis).(*ebiten.Image)
+		x0 := dst.Min.X + floorDiv(bgVis.Min.X-dst.Min.X, vimgCheckTile)*vimgCheckTile
+		y0 := dst.Min.Y + floorDiv(bgVis.Min.Y-dst.Min.Y, vimgCheckTile)*vimgCheckTile
+		for ty := y0; ty < bgVis.Max.Y; ty += vimgCheckTile {
+			for tx := x0; tx < bgVis.Max.X; tx += vimgCheckTile {
 				op := &ebiten.DrawImageOptions{}
 				op.GeoM.Translate(float64(tx), float64(ty))
-				sub.DrawImage(tile, op)
+				subBg.DrawImage(tile, op)
 			}
 		}
 		draw := func(im *ebiten.Image, alpha float32) {
@@ -660,21 +742,40 @@ func (s *App) vimgCanvas(c image.Rectangle) {
 			op.ColorScale.ScaleAlpha(alpha)
 			sub.DrawImage(im, op)
 		}
+		if tiled { // the eight neighbours of the image, dimmed
+			for ty := -1; ty <= 1; ty++ {
+				for tx := -1; tx <= 1; tx++ {
+					r := image.Rect(v.span(dst.Min.X, tx*d.W), v.span(dst.Min.Y, ty*d.H), v.span(dst.Min.X, (tx+1)*d.W), v.span(dst.Min.Y, (ty+1)*d.H))
+					if (tx == 0 && ty == 0) || !r.Overlaps(bgVis) {
+						continue
+					}
+					op := &ebiten.DrawImageOptions{Filter: ebiten.FilterNearest}
+					op.GeoM.Scale(z, z)
+					op.GeoM.Translate(float64(r.Min.X), float64(r.Min.Y))
+					op.ColorScale.ScaleAlpha(tileDim)
+					subBg.DrawImage(img, op)
+				}
+			}
+		}
 		draw(img, 1)
 		if onion != nil {
 			draw(onion, 0.3)
 		}
 		if grid {
-			gc := color.RGBA{0, 0, 0, 0x50}
 			for i := max(v.index(dst.Min.X, vis.Min.X), 0); i <= min(v.index(dst.Min.X, vis.Max.X)+1, d.W); i++ {
-				x := v.span(dst.Min.X, i)
-				ui.FillRect(sub, image.Rect(x, vis.Min.Y, x+1, vis.Max.Y), gc)
+				if on, maj := gridLine(i, d.W, gs, major); on {
+					x := v.span(dst.Min.X, i)
+					ui.FillRect(sub, image.Rect(x, vis.Min.Y, x+1, vis.Max.Y), gridColor(maj))
+				}
 			}
 			for i := max(v.index(dst.Min.Y, vis.Min.Y), 0); i <= min(v.index(dst.Min.Y, vis.Max.Y)+1, d.H); i++ {
-				y := v.span(dst.Min.Y, i)
-				ui.FillRect(sub, image.Rect(vis.Min.X, y, vis.Max.X, y+1), gc)
+				if on, maj := gridLine(i, d.H, gs, major); on {
+					y := v.span(dst.Min.Y, i)
+					ui.FillRect(sub, image.Rect(vis.Min.X, y, vis.Max.X, y+1), gridColor(maj))
+				}
 			}
 		}
+		v.drawSymmetryAxes(sub, dst, vis, sym)
 		for _, run := range preview {
 			rr := image.Rect(v.span(dst.Min.X, run[0]), v.span(dst.Min.Y, run[1]), v.span(dst.Min.X, run[2]+1), v.span(dst.Min.Y, run[1]+1))
 			if rr.Overlaps(vis) {

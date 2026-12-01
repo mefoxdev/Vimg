@@ -174,13 +174,8 @@ func (s *App) drawBar(r image.Rectangle) {
 		}
 	} else {
 		x -= 4
-		sw := image.Rect(x-52, r.Min.Y+pad, x, r.Max.Y-pad)
-		if u.Toggle(sw, "Sheet", v.sheet) {
-			v.sheet = !v.sheet
-		}
-		x = sw.Min.X - 4
-		if btn("Export PNG", 88, true) {
-			s.exportVimgPNG()
+		if btn("Export...", 76, true) {
+			s.askExport()
 		}
 		if btn("Save As", 66, true) {
 			s.askSaveAs(nil)

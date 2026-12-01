@@ -677,34 +677,13 @@ func (e *Editor) Crop(sel *Selection) (bool, error) {
 	if nw == d.W && nh == d.H {
 		return false, nil
 	}
-	type change struct {
-		l        *vimg.Layer
-		old, new []byte
-	}
-	var changes []change
-	cost := 128
-	for _, f := range d.Frames {
-		for _, l := range f.Layers {
-			nw2 := make([]byte, nw*nh)
-			for y := 0; y < nh; y++ {
-				copy(nw2[y*nw:(y+1)*nw], l.Pix[(y0+y)*d.W+x0:(y0+y)*d.W+x0+nw])
-			}
-			changes = append(changes, change{l, l.Pix, nw2})
-			cost += len(l.Pix) + len(nw2)
+	e.resize(nw, nh, func(l *vimg.Layer) []byte {
+		out := make([]byte, nw*nh)
+		for y := 0; y < nh; y++ {
+			copy(out[y*nw:(y+1)*nw], l.Pix[(y0+y)*d.W+x0:(y0+y)*d.W+x0+nw])
 		}
-	}
-	ow, oh := d.W, d.H
-	e.run(func(d *vimg.Doc) {
-		d.W, d.H = nw, nh
-		for _, c := range changes {
-			c.l.Pix = c.new
-		}
-	}, func(d *vimg.Doc) {
-		d.W, d.H = ow, oh
-		for _, c := range changes {
-			c.l.Pix = c.old
-		}
-	}, cost)
+		return out
+	})
 	return true, nil
 }
 
@@ -730,4 +709,117 @@ func newLayer(d *vimg.Doc, name string) *vimg.Layer {
 		}
 	}
 	return l
+}
+
+// ---- moving and aligning (selection if there is one, else the layer's content) ----
+
+// AlignKind places the content along one axis.
+type AlignKind int
+
+const (
+	AlignKeep   AlignKind = iota // leave this axis alone
+	AlignMin                     // left / top edge
+	AlignCenter                  // middle
+	AlignMax                     // right / bottom edge
+)
+
+// opaque reports whether the pixel p of the document is visible (its palette
+// color is not fully transparent).
+func opaque(d *vimg.Doc, p byte) bool { return int(p) < len(d.Palette) && d.Palette[p].A != 0 }
+
+// contentBounds is the bounding box (inclusive) of the visible pixels of a
+// layer; ok is false for an empty layer.
+func contentBounds(d *vimg.Doc, pix []byte) (x0, y0, x1, y1 int, ok bool) {
+	x0, y0, x1, y1 = d.W, d.H, -1, -1
+	for i, p := range pix {
+		if opaque(d, p) {
+			x, y := i%d.W, i/d.W
+			x0, y0, x1, y1 = min(x0, x), min(y0, y), max(x1, x), max(y1, y)
+		}
+	}
+	return x0, y0, x1, y1, x1 >= 0
+}
+
+// target is where a span [lo,hi] of a canvas of the given size goes.
+func (k AlignKind) delta(lo, hi, size int) int {
+	switch k {
+	case AlignMin:
+		return -lo
+	case AlignCenter:
+		return (size-(hi-lo+1))/2 - lo
+	case AlignMax:
+		return size - 1 - hi
+	}
+	return 0
+}
+
+// Nudge moves the selected pixels (sel matching the layer) or, without a
+// selection, the whole layer by (dx,dy). It returns the selection to keep.
+func (e *Editor) Nudge(frame, layer int, sel *Selection, dx, dy int) (*Selection, error) {
+	if sel != nil && sel.Matches(e.Doc, frame, layer) {
+		return e.MoveSelection(sel, dx, dy)
+	}
+	return nil, e.Shift(frame, layer, dx, dy)
+}
+
+// Align moves the selection (if it matches the layer) or else the visible
+// content of the layer so that it touches the given edge or sits in the middle
+// of the canvas, on each axis. An empty layer is left alone.
+func (e *Editor) Align(frame, layer int, sel *Selection, ax, ay AlignKind) (*Selection, error) {
+	d := e.Doc
+	l := d.Layer(frame, layer)
+	if l == nil {
+		return sel, vimg.ErrRange
+	}
+	var x0, y0, x1, y1 int
+	var ok bool
+	if sel != nil && sel.Matches(d, frame, layer) {
+		x0, y0, x1, y1, ok = sel.Bounds()
+	} else {
+		sel = nil
+		x0, y0, x1, y1, ok = contentBounds(d, l.Pix)
+	}
+	if !ok {
+		return sel, nil
+	}
+	return e.Nudge(frame, layer, sel, ax.delta(x0, x1, d.W), ay.delta(y0, y1, d.H))
+}
+
+// Autocrop cuts every frame and layer to the box that holds all visible pixels
+// of the document. It reports false, with no change, when there is nothing to
+// cut or nothing visible.
+func (e *Editor) Autocrop() (bool, error) {
+	d := e.Doc
+	ux0, uy0, ux1, uy1 := d.W, d.H, -1, -1
+	for _, f := range d.Frames {
+		for _, l := range f.Layers {
+			if x0, y0, x1, y1, ok := contentBounds(d, l.Pix); ok {
+				ux0, uy0, ux1, uy1 = min(ux0, x0), min(uy0, y0), max(ux1, x1), max(uy1, y1)
+			}
+		}
+	}
+	if ux1 < 0 {
+		return false, nil
+	}
+	return e.Crop(SelectRegion(d, SelectRect, 0, 0, ux0, uy0, ux1, uy1))
+}
+
+// SelectAll selects the whole layer.
+func SelectAll(d *vimg.Doc, frame, layer int) *Selection {
+	return SelectRegion(d, SelectRect, frame, layer, 0, 0, d.W-1, d.H-1)
+}
+
+// Invert returns the selection of every pixel this one leaves out, or nil if
+// that is nothing.
+func (s *Selection) Invert() *Selection {
+	n := &Selection{Frame: s.Frame, Layer: s.Layer, W: s.W, H: s.H, Mask: make([]bool, len(s.Mask))}
+	any := false
+	for i, m := range s.Mask {
+		n.Mask[i] = !m
+		any = any || !m
+	}
+	if !any {
+		return nil
+	}
+	return n
 }

@@ -63,6 +63,8 @@ func checkTargets(t *testing.T, s *App, what string) {
 			min = 8 // a swatch cut by the edge of the scrolling row; the row itself is checked below
 		case strings.HasPrefix(a.name, "tool "):
 			min = 8 // a cell cut by the edge of the scrolling column
+		case strings.HasPrefix(a.name, "more "):
+			min = 8 // a button cut by the edge of the scrolling More strip
 		case a.name == "alpha":
 			min = 0 // a full-width slider; only its height counts
 		case a.name == "color wheel":
@@ -73,6 +75,9 @@ func checkTargets(t *testing.T, s *App, what string) {
 		}
 		if strings.HasPrefix(a.name, "tool ") && a.r.Dx() < layout.TouchTarget-2 {
 			t.Errorf("%s: %q is %v wide", what, a.name, a.r.Dx())
+		}
+		if strings.HasPrefix(a.name, "more ") && a.r.Dy() < 44 {
+			t.Errorf("%s: %q is %v high", what, a.name, a.r.Dy())
 		}
 		if a.r.Dx() < min || a.r.Dy() < min {
 			t.Errorf("%s: %q is %v, below %d", what, a.name, a.r.Size(), min)
@@ -103,7 +108,7 @@ func TestTouchEveryPageFitsEverySize(t *testing.T) {
 						t.Errorf("%s: the panel takes %d of %d", name(tab.String()), s.tl.Panel.Dy(), s.h)
 					}
 				}
-				for _, pg := range []tPage{tpLayer, tpFrame, tpAnim} {
+				for _, pg := range []tPage{tpLayer, tpFrame, tpAnim, tpLayerOps} {
 					v.tpage = pg
 					idleFrames(s, 2)
 					checkTargets(t, s, name(fmt.Sprint("page ", pg)))
@@ -840,7 +845,7 @@ func TestTouchToolColumnCoastsAndStopsAtTheEnd(t *testing.T) {
 		t.Fatal("no fling")
 	}
 	settle(s)
-	maxOff := float64(s.tl.ToolContent(int(numVimgTools)+4) - col.Dy())
+	maxOff := float64(s.tl.ToolContent(int(numVimgTools)+numToolExtras) - col.Dy())
 	if v.toolScr.Off != maxOff {
 		t.Fatalf("the fling stops at the end: %v of %v", v.toolScr.Off, maxOff)
 	}

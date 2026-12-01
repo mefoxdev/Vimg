@@ -12,6 +12,7 @@ import (
 	"github.com/hajimehoshi/ebiten/v2"
 
 	"github.com/mefoxdev/vide-formats/vimg"
+	"github.com/mefoxdev/vimg/internal/editor"
 	"github.com/mefoxdev/vimg/internal/input"
 	"github.com/mefoxdev/vimg/internal/layout"
 	"github.com/mefoxdev/vimg/internal/ui"
@@ -124,6 +125,7 @@ func (s *App) nav(list int, name string, p layout.Pager, page int) {
 var (
 	colorScroll = input.ScrollParams{Base: 2, Accel: 2}
 	toolScroll  = input.ScrollParams{Base: 1, Accel: 0}
+	moreScroll  = colorScroll // the More strip scrolls exactly like the palette
 )
 
 // frameDT is the length of this frame in seconds (1/60 unless the loop
@@ -310,7 +312,7 @@ func (s *App) touchBar(r image.Rectangle) {
 func (s *App) touchTools(tl layout.TouchLayout) {
 	u, v := s.ui, &s.vimg
 	u.Fill(tl.Tools, u.Theme.Panel)
-	n := int(numVimgTools) + 4
+	n := int(numVimgTools) + numToolExtras
 	view, content := tl.Tools.Dy(), tl.ToolContent(n)
 	if v.toolSeen != int(v.leftTool)+1 {
 		v.toolSeen = int(v.leftTool) + 1
@@ -318,6 +320,7 @@ func (s *App) touchTools(tl layout.TouchLayout) {
 	}
 	off := s.scrollStep("tools", &v.toolScr, toolScroll, tl.Tools, false, content-view)
 	cells := tl.ToolRects(n, off)
+	st := s.iconStyle()
 	icon := func(i int, ic vimgIcon, active, enabled bool, name string) bool {
 		rr := cells[i]
 		clip := rr.Intersect(tl.Tools)
@@ -341,7 +344,7 @@ func (s *App) touchTools(tl layout.TouchLayout) {
 			if !enabled {
 				tc = u.Theme.TextDim
 			}
-			v.tex.icons.draw(dst, ic, rr, tc)
+			v.tex.icons.draw(dst, st, ic, rr, tc, !enabled)
 		})
 		return hover && u.Pressed && s.tapOK("tools")
 	}
@@ -365,6 +368,23 @@ func (s *App) touchTools(tl layout.TouchLayout) {
 	}
 	if icon(i+3, iconCenter, false, true, "center") {
 		v.centerView()
+	}
+	b := s.brush()
+	tRound, tPerfect, _, tDither := s.brushTips()
+	if icon(i+4, iconRound, b.Round, true, "round brush") {
+		s.toggleRound()
+		s.Logf("%s", tRound)
+	}
+	if icon(i+5, iconPerfect, b.Perfect, true, "pixel perfect") {
+		s.togglePerfect()
+		s.Logf("%s", tPerfect)
+	}
+	if icon(i+6, iconSymm, b.Sym != editor.SymNone, true, "symmetry") {
+		s.cycleSymmetry()
+	}
+	if icon(i+7, iconDither, s.vimgPrefs.Dither, true, "dither") {
+		s.toggleDither()
+		s.Logf("%s", tDither)
 	}
 	s.scrollBar(image.Rect(tl.Tools.Max.X-3, tl.Tools.Min.Y, tl.Tools.Max.X-1, tl.Tools.Max.Y), off, content, false)
 }
@@ -659,35 +679,91 @@ func (s *App) touchMoreTab(c image.Rectangle) {
 		{"rotate right", "Rot R", true, false, op(func() error { return e.Rotate90(v.frame, v.layer, true) })},
 		{"rotate left", "Rot L", true, false, op(func() error { return e.Rotate90(v.frame, v.layer, false) })},
 		{"clear layer", "Clear", true, false, op(func() error { return e.Clear(v.frame, v.layer) })},
+		{"center", "Center", true, false, func() { s.alignOp(editor.AlignCenter, editor.AlignCenter) }},
+		{"center h", "Ctr H", true, false, func() { s.alignOp(editor.AlignCenter, editor.AlignKeep) }},
+		{"center v", "Ctr V", true, false, func() { s.alignOp(editor.AlignKeep, editor.AlignCenter) }},
+		{"align left", "Left", true, false, func() { s.alignOp(editor.AlignMin, editor.AlignKeep) }},
+		{"align right", "Right", true, false, func() { s.alignOp(editor.AlignMax, editor.AlignKeep) }},
+		{"align top", "Top", true, false, func() { s.alignOp(editor.AlignKeep, editor.AlignMin) }},
+		{"align bottom", "Bottom", true, false, func() { s.alignOp(editor.AlignKeep, editor.AlignMax) }},
+		{"nudge left", "< 1px", true, false, func() { s.nudge(-1, 0) }},
+		{"nudge right", "1px >", true, false, func() { s.nudge(1, 0) }},
+		{"nudge up", "^ 1px", true, false, func() { s.nudge(0, -1) }},
+		{"nudge down", "v 1px", true, false, func() { s.nudge(0, 1) }},
+		{"select all", "Sel all", true, false, s.selectAll},
+		{"invert selection", "Invert", v.sel != nil, false, s.invertSelection},
+		{"autocrop", "Autocrop", true, false, s.autocrop},
+		{"copy", "Copy", v.selection() != nil, false, s.copySelection},
+		{"cut", "Cut", v.selection() != nil, false, s.cutSelection},
+		{"paste", "Paste", v.hasClip(), false, s.pasteClip},
+		{"duplicate", "Dupl", v.selection() != nil, false, s.duplicateSelection},
+		{"resize canvas", "Resize", true, false, s.askResize},
+		{"scale image", "Scale", true, false, s.askScale},
+		{"export", "Export", true, false, s.askExport},
+		{"export again", "Re-export", true, false, func() { s.exportVimgPNG() }},
+		{"brush smaller", "Brush -", s.brush().Size > 1, false, func() { s.brushSize(-1) }},
+		{"brush size", fmt.Sprintf("Size %d", s.brush().Size), true, false, func() { s.brushSize(1 - s.brush().Size) }},
+		{"brush bigger", "Brush +", s.brush().Size < editor.MaxBrush, false, func() { s.brushSize(1) }},
+		{"brush round", "Round", s.brush().Round, true, s.toggleRound},
+		{"pixel perfect", "Perfect", s.brush().Perfect, true, s.togglePerfect},
+		{"symmetry", "Sym: " + s.brush().Sym.String(), s.brush().Sym != editor.SymNone, true, s.cycleSymmetry},
+		{"dither", "Dither", s.vimgPrefs.Dither, true, s.toggleDither},
+		{"fill shapes", "Fill", v.filled, true, func() { v.filled = !v.filled; v.cancelDrag() }},
 		{"grid", "Grid", v.grid, true, func() { v.grid = !v.grid }},
+		{"grid settings", "Grid...", true, false, s.askGrid},
 		{"onion", "Onion", v.onion, true, func() { v.onion = !v.onion }},
+		{"tile view", "Tile", s.tileOn(), true, s.toggleTile},
+		{"wrap draw", "Wrap", s.vimgPrefs.WrapDraw, true, s.toggleWrap},
 		{"zoom out", "Zoom -", v.zoom > vimgMinZoom, false, func() { s.zoomStep(1 / vimgZoomStep) }},
 		{"zoom fit", zoomLabel(v.zoom), true, false, func() { v.cycleZoom(s.tl.Canvas) }},
 		{"zoom in", "Zoom +", v.zoom < vimgMaxZoom, false, func() { s.zoomStep(vimgZoomStep) }},
 	}
-	p := layout.FitPager(c, len(items), 44, 56, tgap, tNavW)
-	page := v.pageFor(4, 0, p.Pages)
-	if v.tpg[4] < 0 {
-		v.tpg[4], page = 0, 0
-	}
-	s.nav(4, "more", p, page)
-	for k := 0; k < p.Per; k++ {
-		i := page*p.Per + k
-		if i >= len(items) {
-			break
+	// A strip of buttons that scrolls sideways like the palette: the same
+	// drag, acceleration and coasting. The buttons run down the rows first, so
+	// related ones stay together.
+	const bar, minH, cellW = 4, 44, 76
+	rows := min(max((c.Dy()-bar+tgap)/(minH+tgap), 1), 3)
+	cellH := min((c.Dy()-bar-(rows-1)*tgap)/rows, 56)
+	gridH := rows*cellH + (rows-1)*tgap
+	cols := (len(items) + rows - 1) / rows
+	content := cols*(cellW+tgap) - tgap
+	zone := image.Rect(c.Min.X, c.Min.Y, c.Max.X, c.Min.Y+gridH)
+	off := s.scrollStep("more", &v.moreScr, moreScroll, zone, true, content-zone.Dx())
+	u := s.ui
+	for i, a := range items {
+		x := zone.Min.X + (i/rows)*(cellW+tgap) - off
+		if x >= zone.Max.X || x+cellW <= zone.Min.X {
+			continue
 		}
-		a, r := items[i], p.Rect(k, tgap)
-		var hit bool
-		switch {
-		case a.toggle:
-			hit = s.ttoggle(a.name, r, a.label, a.enabled)
-		default:
-			hit = s.tbtn(a.name, r, a.label, a.enabled)
-		}
-		if hit {
+		y := zone.Min.Y + (i%rows)*(cellH+tgap)
+		r := image.Rect(x, y, x+cellW, y+cellH)
+		clip := r.Intersect(zone)
+		s.reg("more "+a.name, clip)
+		hover := u.Hover(clip)
+		if hover && u.Pressed && (a.enabled || a.toggle) && s.tapOK("more") {
 			a.fn()
 		}
+		label := u.FitText(a.label, float64(cellW-8))
+		on, enabled := a.toggle && a.enabled, a.enabled || a.toggle
+		u.Emit(func(dst *ebiten.Image) {
+			d := ui.Sub(dst, clip)
+			fill := u.Theme.Button
+			switch {
+			case on:
+				fill = color.RGBA{0x2f, 0x5f, 0x9e, 0xff}
+			case hover && enabled:
+				fill = u.Theme.ButtonHover
+			}
+			ui.FillRect(d, r, fill)
+			ui.StrokeRect(d, r, u.Theme.Border)
+			tc := u.Theme.Text
+			if !enabled {
+				tc = u.Theme.TextDim
+			}
+			u.DrawText(d, label, float64(r.Min.X)+(float64(cellW)-u.TextWidth(label))/2, float64(r.Min.Y+(cellH-ui.FontSize)/2-1), tc)
+		})
 	}
+	s.scrollBar(image.Rect(zone.Min.X, zone.Max.Y+1, zone.Max.X, zone.Max.Y+3), off, content, true)
 }
 
 // ---- full pages ----
@@ -705,6 +781,8 @@ func (s *App) touchPage(r image.Rectangle) {
 		s.touchAnimForm(c)
 	case tpAnimSteps:
 		s.touchAnimSteps(c)
+	case tpLayerOps:
+		s.touchLayerOps(c)
 	}
 }
 
@@ -752,10 +830,41 @@ func (s *App) touchLayerForm(c image.Rectangle) {
 			s.vimgFail(v.ed.SetLayerOpacity(v.frame, v.layer, min(max(n, 0), 255)))
 		}
 	}
-	if s.ttoggle("layer visible", f.next(), "Visible", cur.Visible) {
+	cells := layout.SplitX(f.next(), 2, tgap)
+	if s.ttoggle("layer visible", cells[0], "Visible", cur.Visible) {
 		s.vimgFail(v.ed.SetLayerVisible(v.frame, v.layer, !cur.Visible))
 	}
+	if s.tbtn("layer ops", cells[1], "Layer ops", true) {
+		v.tpage = tpLayerOps
+	}
 	s.done(f.next())
+}
+
+// touchLayerOps is the page of the layer operations that combine or copy
+// layers: merge down, flatten the frame, duplicate, copy to the next or the
+// previous frame. The page stays open after an action (the result is in the
+// status line); Done returns to the layers list.
+func (s *App) touchLayerOps(c image.Rectangle) {
+	u, v := s.ui, &s.vimg
+	ls := v.layers()
+	f := formRows{c: c, y: c.Min.Y}
+	u.Text(f.next(), fmt.Sprintf("Layer %d of frame %d", v.layer, v.frame), u.Theme.Text)
+	row := func(name1, label1 string, en1 bool, fn1 func(), name2, label2 string, en2 bool, fn2 func()) {
+		cells := layout.SplitX(f.next(), 2, tgap)
+		if s.tbtn(name1, cells[0], label1, en1) {
+			fn1()
+		}
+		if s.tbtn(name2, cells[1], label2, en2) {
+			fn2()
+		}
+	}
+	nf := len(v.ed.Doc.Frames)
+	row("layer merge", "Merge down", v.layer > 0, s.mergeDown,
+		"layer flatten", "Flatten", visibleLayers(ls) > 1, s.flattenFrame)
+	row("layer dup", "Duplicate", len(ls) < vimg.MaxLayers, s.duplicateLayer,
+		"layer to next", "To next frame", v.frame+1 < nf, func() { s.copyLayerToFrame(1) })
+	row("layer to prev", "To prev frame", v.frame > 0, func() { s.copyLayerToFrame(-1) },
+		"layer ops done", "Done", true, func() { v.tpage = tpNone })
 }
 
 func (s *App) touchFrameForm(c image.Rectangle) {

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"github.com/mefoxdev/vide-formats/vimg"
 	"image"
@@ -67,6 +68,9 @@ var vimgToolHints = [numVimgTools]string{
 	"Drag the selection; it is clipped by the image edges.",
 }
 
+// wraps reports the tools whose strokes wrap around the edges in wrap draw.
+func (t vimgTool) wraps() bool { return t == toolPencil || t == toolEraser || t == toolLine }
+
 func (t vimgTool) isShape() bool { return t == toolLine || t == toolRect || t == toolEllipse }
 func (t vimgTool) isSelect() bool {
 	return t == toolSelRect || t == toolSelEllipse
@@ -81,6 +85,24 @@ type vimgPrefs struct {
 	// Layout is the layout preference ("auto", "horizontal", "vertical",
 	// "combined"); empty means auto.
 	Layout string `json:"layout,omitempty"`
+	// IconStyle is the look of the tool icons: "classic" (the default),
+	// "pixel16" or "pixel32".
+	IconStyle string `json:"icon_style,omitempty"`
+	// Export is the last export options (Ctrl+E repeats them).
+	Export exportPrefs `json:"export"`
+	// Brush is the brush of pencil, eraser, line and outlines (size, shape,
+	// pixel-perfect, symmetry); Dither makes filled shapes a checkerboard.
+	// View state: not part of the document and not in undo.
+	Brush  editor.Brush `json:"brush"`
+	Dither bool         `json:"dither,omitempty"`
+	// Tile shows the frame repeated 3x3 around the canvas; WrapDraw makes
+	// pencil, eraser and line wrap around the canvas edges (view state).
+	Tile     bool `json:"tile,omitempty"`
+	WrapDraw bool `json:"wrap_draw,omitempty"`
+	// GridSize is the grid cell in pixels (1..64, 0 means 1); GridMajor
+	// draws a stronger line every N cells (0 = none, up to 64).
+	GridSize  int `json:"grid_size,omitempty"`
+	GridMajor int `json:"grid_major,omitempty"`
 	// Recent lists the files used last, newest first.
 	Recent []string `json:"recent,omitempty"`
 	// RecentDocs lists documents of the system picker (Android), newest first.
@@ -103,8 +125,6 @@ type vimgDrag struct {
 	button     int // 0 left, 1 right
 	tool       vimgTool
 	start, end [2]int
-	last       [2]int
-	hasLast    bool
 	stroke     *editor.Stroke
 	erase      int // palette index the eraser writes
 }
@@ -121,6 +141,7 @@ type vimgState struct {
 
 	frame, layer int
 	color        int // current palette index, for both buttons
+	prevColor    int // the color selected before it: the second color of Dither
 	picker       editor.ColorCandidate
 	pickerHex    string
 	pickerDrag   int // 0 none, 1 SV square, 2 hue bar, 3 alpha slider
@@ -129,6 +150,7 @@ type vimgState struct {
 	leftTool, rightTool vimgTool
 	filled              bool
 	sel                 *editor.Selection
+	clip                *editor.Clip // the selection clipboard (palette indices of this document)
 
 	zoom        float64
 	view        image.Rectangle // the canvas area of the last frame
@@ -146,7 +168,6 @@ type vimgState struct {
 	refHoldStart    float64
 	refHoldFrame    *vimg.Frame
 	refHoldConsumed bool
-	sheet           bool // "Export PNG" writes the sheet of all frames, not frame 0
 	focus           bool
 	sideScroll      int
 	toolScroll      int
@@ -187,6 +208,7 @@ type vimgState struct {
 	// scroll offsets (pixels) of the touch tool column and palette row, and the
 	// tool / color (+1) last brought into view
 	toolScr, clrScr   input.Scroller
+	moreScr           input.Scroller
 	toolSeen, clrSeen int
 
 	tex    vimgTextures
@@ -205,6 +227,7 @@ const (
 	tpFrame           // frame name
 	tpAnim            // animation form
 	tpAnimSteps       // visual sequence editor
+	tpLayerOps        // merge down, flatten, duplicate, copy to another frame
 )
 
 type vimgPending struct {
@@ -224,9 +247,7 @@ func newVimgState(path, title string, d *vimg.Doc, old *vimgState) vimgState {
 		animSel: -1, playAnim: -1, animFormFor: -2, newW: "32", newH: "32", animMs: 100}
 	if old != nil && old.open() {
 		v.leftTool, v.rightTool, v.filled = old.leftTool, old.rightTool, old.filled
-		v.grid, v.onion, v.sheet = old.grid, old.onion, old.sheet
-	} else if old != nil {
-		v.sheet = old.sheet
+		v.grid, v.onion = old.grid, old.onion
 	}
 	v.ed.Hist.MarkSaved()
 	if old != nil {
@@ -425,6 +446,81 @@ func (s *App) deleteLayer() {
 	v.clamp()
 }
 
+// visibleLayers counts the visible layers of ls.
+func visibleLayers(ls []*vimg.Layer) int {
+	n := 0
+	for _, l := range ls {
+		if l.Visible {
+			n++
+		}
+	}
+	return n
+}
+
+// mergeDown merges the current layer into the one below it; the palette may
+// get the colors the blend needs (see editor.MergeDown).
+func (s *App) mergeDown() {
+	v := &s.vimg
+	v.deselect()
+	n := len(v.ed.Doc.Palette)
+	i, err := v.ed.MergeDown(v.frame, v.layer)
+	if err != nil {
+		s.vimgFail(err)
+		return
+	}
+	v.layer = i
+	v.clamp()
+	if k := len(v.ed.Doc.Palette) - n; k > 0 {
+		s.Logf("Merged down; %d new colors were added to the palette.", k)
+	}
+}
+
+// flattenFrame merges all visible layers of the current frame into one.
+func (s *App) flattenFrame() {
+	v := &s.vimg
+	v.deselect()
+	n := len(v.ed.Doc.Palette)
+	i, err := v.ed.FlattenFrame(v.frame)
+	if err != nil {
+		s.vimgFail(err)
+		return
+	}
+	v.layer = i
+	v.clamp()
+	if k := len(v.ed.Doc.Palette) - n; k > 0 {
+		s.Logf("Flattened; %d new colors were added to the palette.", k)
+	}
+}
+
+// duplicateLayer puts a copy of the current layer right above it and selects it.
+func (s *App) duplicateLayer() {
+	v := &s.vimg
+	v.deselect()
+	i, err := v.ed.DuplicateLayer(v.frame, v.layer)
+	if err != nil {
+		s.vimgFail(err)
+		return
+	}
+	v.selectLayer(i)
+}
+
+// copyLayerToFrame copies the current layer onto the top of the next (delta
+// 1) or previous (delta -1) frame. The view stays where it is.
+func (s *App) copyLayerToFrame(delta int) {
+	v := &s.vimg
+	v.deselect()
+	dst := v.frame + delta
+	if dst < 0 || dst >= len(v.ed.Doc.Frames) {
+		s.Logf("Vimg: there is no frame %d.", dst)
+		return
+	}
+	if _, err := v.ed.CopyLayerToFrame(v.frame, v.layer, dst); err != nil {
+		s.vimgFail(err)
+		return
+	}
+	s.Logf("Copied the layer to frame %d.", dst)
+}
+
 func (s *App) addFrame() {
 	v := &s.vimg
 	v.deselect()
@@ -461,6 +557,9 @@ func (v *vimgState) selectedRGBA() color.NRGBA { return v.ed.Doc.Palette[v.color
 // to it.
 func (v *vimgState) selectColor(i int) {
 	v.cancelDrag()
+	if i != v.color {
+		v.prevColor = v.color // the second color of dithered shapes
+	}
 	v.color = i
 	v.cancelPicker()
 }
@@ -753,7 +852,11 @@ func (s *App) canvasStep(view image.Rectangle, in vimgPointer, blocked bool) {
 			case b == 2 || (b == 0 && in.Space):
 				v.gesture, v.gestButton = gestPan, b
 			default:
-				if x, y, ok := v.pixelAt(rect, in.Pos); ok {
+				x, y, ok := v.pixelAt(rect, in.Pos)
+				if !ok && s.wrapOn() && t.wraps() {
+					x, y, ok = v.wrapPixel(rect, in.Pos) // a neighbour tile: paints wrapped
+				}
+				if ok {
 					v.gesture = gestPaint
 					s.startDrag(b, t, x, y, in)
 				}
@@ -811,6 +914,8 @@ func (s *App) startDrag(button int, t vimgTool, x, y int, in vimgPointer) {
 			return
 		}
 		d.stroke = st
+		st.SetBrush(s.brushFor(t))
+		st.SetWrap(s.wrapOn() && t.wraps())
 		if t == toolEraser {
 			idx, err := st.EraseIndex()
 			if err != nil {
@@ -835,21 +940,16 @@ func (s *App) paintDrag(d *vimgDrag) {
 		if d.tool == toolEraser {
 			c = d.erase
 		}
-		from := d.start
-		if d.hasLast {
-			from = d.last
-		}
-		st.Line(from[0], from[1], d.end[0], d.end[1], c)
-		d.last, d.hasLast = d.end, true
+		st.Freehand(d.end[0], d.end[1], c)
 	case toolLine:
 		st.Reset()
 		st.Shape(editor.ShapeLine, false, d.start[0], d.start[1], d.end[0], d.end[1], v.color)
 	case toolRect:
 		st.Reset()
-		st.Shape(editor.ShapeRect, v.filled, d.start[0], d.start[1], d.end[0], d.end[1], v.color)
+		st.ShapeFill(editor.ShapeRect, s.fillStyle(), d.start[0], d.start[1], d.end[0], d.end[1], v.color, v.secondary())
 	case toolEllipse:
 		st.Reset()
-		st.Shape(editor.ShapeEllipse, v.filled, d.start[0], d.start[1], d.end[0], d.end[1], v.color)
+		st.ShapeFill(editor.ShapeEllipse, s.fillStyle(), d.start[0], d.start[1], d.end[0], d.end[1], v.color, v.secondary())
 	}
 }
 
@@ -867,17 +967,26 @@ func (s *App) continueDrag(view, rect image.Rectangle, in vimgPointer) {
 	released := in.Released[d.button]
 	switch d.tool {
 	case toolPencil, toolEraser:
-		if x, y, ok := v.pixelAt(rect, in.Pos); ok && in.InView {
+		x, y, ok := v.pixelAt(rect, in.Pos)
+		if !ok && s.wrapOn() {
+			x, y, ok = v.wrapPixel(rect, in.Pos)
+		}
+		if ok && in.InView {
 			d.end = [2]int{x, y}
 			s.paintDrag(d)
 		} else {
-			d.hasLast = false // left the canvas: do not connect to the re-entry point
+			d.stroke.FreehandBreak() // left the canvas: do not connect to the re-entry point
 		}
 	default:
 		// Shapes, selections and moves: the endpoint is clamped to the visible
 		// image, also on a release outside it.
 		if x, y, ok := v.clampedPixel(rect, view, in.Pos); ok {
 			d.end = [2]int{x, y}
+		}
+		if d.tool == toolLine && s.wrapOn() { // the line may run into the neighbour tiles
+			if x, y, ok := v.wrapPixel(rect, in.Pos); ok && in.InView {
+				d.end = [2]int{x, y}
+			}
 		}
 		if d.stroke != nil {
 			s.paintDrag(d)
@@ -933,6 +1042,69 @@ func (s *App) cropToSelection() bool {
 		v.panX, v.panY = 0, 0
 	}
 	return ok
+}
+
+// ---- aligning and moving (the selection if there is one, else the layer) ----
+
+// alignOp aligns the selection, or the content of the layer, on both axes.
+func (s *App) alignOp(ax, ay editor.AlignKind) {
+	v := &s.vimg
+	v.cancelDrag()
+	sel, err := v.ed.Align(v.frame, v.layer, v.sel, ax, ay)
+	s.afterMove(sel, err)
+}
+
+// nudge moves the selection, or the whole layer, by (dx,dy).
+func (s *App) nudge(dx, dy int) {
+	v := &s.vimg
+	v.cancelDrag()
+	sel, err := v.ed.Nudge(v.frame, v.layer, v.sel, dx, dy)
+	s.afterMove(sel, err)
+}
+
+func (s *App) afterMove(sel *editor.Selection, err error) {
+	if errors.Is(err, vimg.ErrNoClear) {
+		s.Logf("Move: the palette needs a fully transparent color (use the eraser once, or add one).")
+		return
+	}
+	if err != nil {
+		s.vimgFail(err)
+		return
+	}
+	s.vimg.sel = sel
+}
+
+// autocrop cuts the image to the box that holds everything visible.
+func (s *App) autocrop() {
+	v := &s.vimg
+	v.cancelDrag()
+	ok, err := v.ed.Autocrop()
+	if err != nil {
+		s.vimgFail(err)
+		return
+	}
+	if !ok {
+		s.Logf("Autocrop: nothing to cut.")
+		return
+	}
+	v.sel = nil
+	v.tex.freeDoc()
+	v.clamp()
+	v.panX, v.panY = 0, 0
+}
+
+func (s *App) selectAll() {
+	v := &s.vimg
+	v.cancelDrag()
+	v.sel = editor.SelectAll(v.ed.Doc, v.frame, v.layer)
+}
+
+func (s *App) invertSelection() {
+	v := &s.vimg
+	v.cancelDrag()
+	if v.sel != nil && v.sel.Matches(v.ed.Doc, v.frame, v.layer) {
+		v.sel = v.sel.Invert()
+	}
 }
 
 // ---- preview player ----

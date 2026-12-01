@@ -58,6 +58,11 @@ type Stroke struct {
 	old          []byte
 	closed       bool
 	paletteAdded bool // the eraser appended a transparent color
+	brush        Brush
+	offs         []ipt // pixels of the brush around its center
+	alt          int   // dither color for odd (x+y) pixels, -1 for none
+	fh           freehand
+	wrap         bool // pixels outside the canvas wrap around its edges
 }
 
 // BeginStroke opens a stroke on a layer. sel (may be nil) limits the pixels
@@ -72,7 +77,8 @@ func (e *Editor) BeginStroke(frame, layer int, sel *Selection) (*Stroke, error) 
 		sel = nil
 	}
 	e.CancelStroke() // one open stroke at a time
-	st := &Stroke{e: e, frame: frame, layer: layer, pix: l.Pix, w: d.W, h: d.H, sel: sel, pos: map[int32]int{}}
+	st := &Stroke{e: e, frame: frame, layer: layer, pix: l.Pix, w: d.W, h: d.H, sel: sel, pos: map[int32]int{},
+		brush: Brush{Size: 1}, offs: []ipt{{}}, alt: -1}
 	e.open = st
 	return st, nil
 }
@@ -98,6 +104,9 @@ func (s *Stroke) EraseIndex() (int, error) {
 // canvas or outside the selection are ignored, as is an index outside the
 // palette.
 func (s *Stroke) Set(x, y int, c int) {
+	if s.wrap {
+		x, y = wrapMod(x, s.w), wrapMod(y, s.h)
+	}
 	if s.closed || x < 0 || y < 0 || x >= s.w || y >= s.h || c < 0 || c >= len(s.e.Doc.Palette) {
 		return
 	}
@@ -145,24 +154,54 @@ const (
 
 // Shape draws a line, rectangle or ellipse between two corners, outline or
 // (rectangle, ellipse) filled, with palette index c.
+//
+// Lines and outlines are drawn with the brush of the stroke (size, shape) and
+// everything is mirrored by its symmetry.
 func (s *Stroke) Shape(shape Shape, filled bool, x0, y0, x1, y1, c int) error {
+	fill := FillNone
+	if filled {
+		fill = FillSolid
+	}
+	return s.ShapeFill(shape, fill, x0, y0, x1, y1, c, -1)
+}
+
+// FillStyle is how a rectangle or ellipse is filled.
+type FillStyle int
+
+const (
+	FillNone   FillStyle = iota // outline only
+	FillSolid                   // every pixel is c
+	FillDither                  // checkerboard: c where (x+y) is even, c2 where odd
+)
+
+// ShapeFill is Shape with a fill style; c2 is the second color of FillDither.
+func (s *Stroke) ShapeFill(shape Shape, fill FillStyle, x0, y0, x1, y1, c, c2 int) error {
 	if !inRange(x0, y0, x1, y1) {
 		return vimg.ErrRange
 	}
-	set := func(x, y int) { s.Set(x, y, c) }
+	if s.closed {
+		return nil
+	}
+	stamp := func(x, y int) { s.stamp(x, y, c) }
+	put := func(x, y int) { s.put(x, y, c) }
+	if fill == FillDither {
+		s.alt = c2
+		defer func() { s.alt = -1 }()
+	}
+	filled := fill != FillNone
 	switch {
 	case shape == ShapeLine:
-		Line(x0, y0, x1, y1, set)
+		Line(x0, y0, x1, y1, stamp)
 	case shape == ShapeRect && !filled:
-		Rect(x0, y0, x1, y1, set)
+		Rect(x0, y0, x1, y1, stamp)
 	case shape == ShapeRect:
 		// clip first so a huge rectangle costs only its visible part
 		ax, ay, bx, by := order(x0, y0, x1, y1)
-		FillRect(max(ax, 0), max(ay, 0), min(bx, s.w-1), min(by, s.h-1), set)
+		FillRect(max(ax, 0), max(ay, 0), min(bx, s.w-1), min(by, s.h-1), put)
 	case !filled:
-		Ellipse(x0, y0, x1, y1, set)
+		Ellipse(x0, y0, x1, y1, stamp)
 	default:
-		FillEllipseClip(x0, y0, x1, y1, 0, 0, s.w-1, s.h-1, set)
+		FillEllipseClip(x0, y0, x1, y1, 0, 0, s.w-1, s.h-1, put)
 	}
 	return nil
 }
@@ -228,6 +267,7 @@ func (s *Stroke) Reset() {
 		s.pix[i] = s.old[k]
 	}
 	clear(s.pos)
+	s.fhBreak()
 	s.idx, s.old = s.idx[:0], s.old[:0]
 	s.undoPalette()
 	s.e.Doc.Touch()

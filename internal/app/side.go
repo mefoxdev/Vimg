@@ -140,7 +140,42 @@ func (s *App) vimgSide(r image.Rectangle) {
 			}
 		}
 	}
-	cur := v.layers()[v.layer]
+	ls = v.layers()
+	nVisible := visibleLayers(ls)
+	if rr, ok := col.next(vimgBtnH); ok {
+		x := rr.Min.X
+		b := func(label string, w int, en bool) bool {
+			br := image.Rect(x, rr.Min.Y, x+w, rr.Max.Y)
+			x += w + 3
+			return u.Button(br, label, en)
+		}
+		if b("Merge", 52, v.layer > 0) {
+			s.mergeDown()
+		}
+		if b("Flatten", 60, nVisible > 1) {
+			s.flattenFrame()
+		}
+		if b("Dup", 44, len(ls) < vimg.MaxLayers) {
+			s.duplicateLayer()
+		}
+	}
+	if rr, ok := col.next(vimgBtnH); ok {
+		x := rr.Min.X
+		b := func(label string, w int, en bool) bool {
+			br := image.Rect(x, rr.Min.Y, x+w, rr.Max.Y)
+			x += w + 3
+			return u.Button(br, label, en)
+		}
+		nf := len(v.ed.Doc.Frames)
+		if b("To next", 66, v.frame+1 < nf) {
+			s.copyLayerToFrame(1)
+		}
+		if b("To prev", 66, v.frame > 0) {
+			s.copyLayerToFrame(-1)
+		}
+	}
+	ls = v.layers() // the buttons above may have changed the layers
+	cur := ls[v.layer]
 	if rr, ok := col.next(vimgFieldH); ok {
 		u.Text(image.Rect(rr.Min.X, rr.Min.Y, rr.Min.X+46, rr.Max.Y), "Name", u.Theme.TextDim)
 		id := fmt.Sprintf("vimg.lname.%d.%d", v.frame, v.layer)

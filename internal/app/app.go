@@ -112,6 +112,7 @@ func New(o Options) *App {
 	s.vimg = vimgState{newW: "32", newH: "32", animFormFor: -2, zoom: 8}
 	setMetrics(s.touchMode)
 	s.initRecovery()
+	s.dropStaleRecovery(o.Path)
 	if s.recovery != nil {
 		s.startPath = o.Path
 	} else if o.Path != "" {
@@ -443,6 +444,22 @@ func (s *App) cycleLayout() {
 	s.vimgPrefs.Layout = s.pref.String()
 	s.saveVimgPrefs()
 	s.Logf("Layout: %s", s.pref)
+}
+
+// iconStyle is the chosen look of the tool icons.
+func (s *App) iconStyle() iconStyle { return parseIconStyle(s.vimgPrefs.IconStyle) }
+
+// setLayout chooses the layout preference and remembers it.
+func (s *App) setLayout(p layout.Pref) {
+	s.pref = p
+	s.vimgPrefs.Layout = p.String()
+	s.saveVimgPrefs()
+}
+
+// setIconStyle chooses the look of the tool icons and remembers it.
+func (s *App) setIconStyle(st iconStyle) {
+	s.vimgPrefs.IconStyle = iconStyleKeys[st]
+	s.saveVimgPrefs()
 }
 
 // SetDir sets the folder the file dialogs start in.

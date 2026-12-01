@@ -278,63 +278,29 @@ func (s *App) saveTo(file string) bool {
 	return true
 }
 
-// exportVimgPNG writes <name>.png next to the document: frame 0, or the sheet
-// of all frames in a row when the sheet option is on.
-func (s *App) exportVimgPNG() bool {
-	v := &s.vimg
-	if !v.open() {
-		return false
-	}
-	v.finishStroke()
-	host := s.exporter()
-	if v.path == "" && v.uri == "" && host == nil {
-		s.Logf("Save the image first: the PNG is written next to the .vimg file.")
-		return false
-	}
-	var data []byte
-	var err error
-	what := "frame 0"
-	if v.sheet {
-		data, err = v.ed.Doc.ExportSheet()
-		what = fmt.Sprintf("sheet of %d frames", len(v.ed.Doc.Frames))
-	} else {
-		data, err = v.ed.Doc.ExportPNG(0)
-	}
-	if err != nil {
-		s.Logf("Export failed: %v", err)
-		return false
-	}
-	if host != nil {
-		name := strings.TrimSuffix(v.name(), filepath.Ext(v.name())) + ".png"
-		return s.exportViaHost(host, name, what, data)
-	}
-	out, err := s.writeExport(v.path, data)
-	if err != nil {
-		s.Logf("Export failed: %v", err)
-		return false
-	}
-	s.Logf("Exported %s (%s) to %s", v.name(), what, filepath.Base(out))
-	return true
-}
-
-// writeExport writes the exported PNG next to the document. A PNG the user
-// already has is never overwritten: the first export goes to <name>.png if
-// that name is free, otherwise to <name>2.png, <name>3.png, ... (exclusive
-// create). Later exports of the same document in this session overwrite the
-// file that export made, and only that one.
-func (s *App) writeExport(file string, data []byte) (string, error) {
+// writeExportExt writes an export next to the document (".png", ".gif",
+// ".json", ".gpl"). A file the user already has is never overwritten: the
+// first export goes to <name><ext> if that name is free, otherwise to
+// <name>2<ext>, <name>3<ext>, ... (exclusive create). Later exports of the
+// same document in this session overwrite the file that export made, and only
+// that one (remembered per document and extension).
+func (s *App) writeExportExt(file, ext string, data []byte) (string, error) {
 	if s.vimgOut == nil {
 		s.vimgOut = map[string]string{}
 	}
+	key := file
+	if ext != ".png" {
+		key = file + "\x00" + ext
+	}
 	dir, name := split(file)
-	if out, ok := s.vimgOut[file]; ok {
+	if out, ok := s.vimgOut[key]; ok {
 		return out, projfs.WriteFile(dir, filepath.Base(out), data)
 	}
 	stem := strings.TrimSuffix(name, filepath.Ext(name))
 	for i := 1; i < 1000; i++ {
-		out := stem + ".png"
+		out := stem + ext
 		if i > 1 {
-			out = fmt.Sprintf("%s%d.png", stem, i)
+			out = fmt.Sprintf("%s%d%s", stem, i, ext)
 		}
 		err := projfs.CreateNew(dir, out, data)
 		if errors.Is(err, fs.ErrExist) {
@@ -343,8 +309,8 @@ func (s *App) writeExport(file string, data []byte) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		s.vimgOut[file] = filepath.Join(dir, out)
-		return s.vimgOut[file], nil
+		s.vimgOut[key] = filepath.Join(dir, out)
+		return s.vimgOut[key], nil
 	}
-	return "", errors.New("too many PNG files with this name")
+	return "", fmt.Errorf("too many %s files with this name", ext)
 }

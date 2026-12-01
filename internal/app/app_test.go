@@ -247,7 +247,7 @@ func TestNewSaveOpenExport(t *testing.T) {
 		t.Fatalf("png: %v", err)
 	}
 	v.ed.AddFrame(1)
-	v.sheet = true
+	s.vimgPrefs.Export.Format = "sheet"
 	if !s.exportVimgPNG() {
 		t.Fatal("export sheet")
 	}
@@ -784,27 +784,36 @@ func TestSetColorRecolorsPixels(t *testing.T) {
 }
 
 func TestIconsExistAndDiffer(t *testing.T) {
-	seen := map[[vimgIconSize][vimgIconSize]bool]vimgIcon{}
-	for i := vimgIcon(0); i < numVimgIcons; i++ {
-		p := buildIcon(i)
-		n := 0
-		for y := range p.px {
-			for x := range p.px[y] {
-				if p.px[y][x] {
-					n++
+	for st := iconStyle(0); st < numIconStyles; st++ {
+		seen := map[string]vimgIcon{}
+		for i := vimgIcon(0); i < numVimgIcons; i++ {
+			img := iconBitmap(st, i)
+			if img == nil {
+				t.Fatalf("style %d icon %d: no file", st, i)
+			}
+			b := img.Bounds()
+			n, key := 0, make([]byte, 0, b.Dx()*b.Dy())
+			for y := b.Min.Y; y < b.Max.Y; y++ {
+				for x := b.Min.X; x < b.Max.X; x++ {
+					if _, _, _, a := img.At(x, y).RGBA(); a != 0 {
+						n++
+						key = append(key, 1)
+					} else {
+						key = append(key, 0)
+					}
 				}
 			}
+			if n < 8 {
+				t.Errorf("style %d icon %d has %d pixels", st, i, n)
+			}
+			if o, dup := seen[string(key)]; dup {
+				t.Errorf("style %d: icons %d and %d are identical", st, i, o)
+			}
+			seen[string(key)] = i
 		}
-		if n < 8 {
-			t.Errorf("icon %d has %d pixels", i, n)
-		}
-		if o, dup := seen[p.px]; dup {
-			t.Errorf("icons %d and %d are identical", i, o)
-		}
-		seen[p.px] = i
 	}
-	if int(numVimgIcons) != 16 {
-		t.Fatalf("%d icons: 12 tools + clear, crop, fill shapes, center", numVimgIcons)
+	if int(numVimgIcons) != 20 {
+		t.Fatalf("%d icons: 12 tools + clear, crop, fill shapes, center + round, perfect, symm, dither", numVimgIcons)
 	}
 }
 
@@ -1919,7 +1928,7 @@ func TestHostExport(t *testing.T) {
 	}
 	// sheet through the host too; an unsaved image needs no file
 	s.vimg.ed.AddFrame(1)
-	s.vimg.sheet = true
+	s.vimgPrefs.Export.Format = "sheet"
 	if !s.exportVimgPNG() || !strings.Contains(s.msg, "sheet of 2 frames") {
 		t.Fatalf("sheet: %q", s.msg)
 	}

@@ -14,6 +14,7 @@ import (
 	"github.com/hajimehoshi/ebiten/v2/inpututil"
 
 	"github.com/mefoxdev/vide-formats/vimg"
+	"github.com/mefoxdev/vimg/internal/layout"
 	"github.com/mefoxdev/vimg/internal/ui"
 )
 
@@ -26,8 +27,14 @@ type dialogKind int
 const (
 	dlgMenu dialogKind = iota
 	dlgNew
+	dlgResize
+	dlgScale
+	dlgSettings
 	dlgOpen
 	dlgSaveAs
+	dlgImportPalette
+	dlgExport
+	dlgGrid
 )
 
 type dirEntry struct {
@@ -44,11 +51,19 @@ type dialog struct {
 	// browser
 	dir     string
 	entries []dirEntry
+	recent  []string // Open: recently used files that still exist, shown first
 	scroll  int
 	name    string // file name field (save)
 	confirm string // path the user must confirm to overwrite
 	after   func() // runs after a successful save
 	err     string
+
+	// resize and scale
+	w, h   string // the new size
+	anchor int    // editor.Anchor of the old content
+
+	// export options being edited
+	exp exportPrefs
 }
 
 func (s *App) askOpen() {
@@ -59,7 +74,7 @@ func (s *App) askOpen() {
 		s.pickOpenDoc(p)
 		return
 	}
-	s.dlg = &dialog{kind: dlgOpen}
+	s.dlg = &dialog{kind: dlgOpen, recent: s.recentFiles()}
 	s.dlg.setDir(s.startDir())
 }
 
@@ -127,7 +142,11 @@ func (d *dialog) setDir(dir string) {
 				isDir = true
 			}
 		}
-		if !isDir && !isVimgFile(name) && !(d.kind == dlgOpen && isPNGFile(name)) {
+		if d.kind == dlgImportPalette {
+			if !isDir && !isGPLFile(name) {
+				continue
+			}
+		} else if !isDir && !isVimgFile(name) && !(d.kind == dlgOpen && isPNGFile(name)) {
 			continue
 		}
 		if len(d.entries) >= maxDirEntries {
@@ -160,6 +179,14 @@ func (s *App) drawDialog(win image.Rectangle) {
 		s.drawMenu(win)
 	case dlgNew:
 		s.drawNew(win)
+	case dlgResize, dlgScale:
+		s.drawSize(win)
+	case dlgSettings:
+		s.drawSettings(win)
+	case dlgExport:
+		s.drawExport(win)
+	case dlgGrid:
+		s.drawGrid(win)
 	default:
 		s.drawBrowser(win)
 	}
@@ -183,9 +210,6 @@ func (s *App) closeDialog() { s.dlg = nil }
 func (s *App) drawMenu(win image.Rectangle) {
 	u, v := s.ui, &s.vimg
 	rowH := vimgBtnH + 8
-	if s.touchMode {
-		rowH = max(min(dlgBtnH()+8, (win.Dy()-pageHeadH()-16)/7-4), vimgBtnH)
-	}
 	items := []struct {
 		label string
 		on    bool
@@ -194,11 +218,23 @@ func (s *App) drawMenu(win image.Rectangle) {
 	}{
 		{"Open...", false, s.askOpen, true},
 		{"New...", false, s.askNew, true},
+		{"Resize canvas...", false, s.askResize, v.open()},
+		{"Scale image...", false, s.askScale, v.open()},
 		{"Save", false, func() { s.saveVimg() }, v.open()},
 		{"Save As...", false, func() { s.askSaveAs(nil) }, v.open()},
-		{"Export PNG", false, func() { s.exportVimgPNG() }, v.open()},
-		{"Export all frames as a sheet", v.sheet, func() { v.sheet = !v.sheet }, true},
-		{"Layout: " + s.pref.String() + " (tap to change)", false, s.cycleLayout, true},
+		{"Export...", false, s.askExport, v.open()},
+		{"Export again (last options)", false, func() { s.exportVimgPNG() }, v.open()},
+		{"Import palette (.gpl)...", false, s.askImportPalette, v.open()},
+		{"Export palette (.gpl)", false, func() { s.exportPaletteGPL() }, v.open()},
+		{"Grid...", false, s.askGrid, v.open()},
+		{"Tile view", s.tileOn(), s.toggleTile, v.open()},
+		{"Wrap draw (tile)", s.vimgPrefs.WrapDraw, s.toggleWrap, v.open()},
+		{"Settings...", false, func() { s.dlg = &dialog{kind: dlgSettings} }, true},
+	}
+	if s.touchMode {
+		rowH = max(min(dlgBtnH()+8, (win.Dy()-pageHeadH()-16)/len(items)-4), vimgBtnH)
+	} else {
+		rowH = max(min(rowH, (win.Dy()-16-52)/len(items)-4), vimgBtnH-4)
 	}
 	b := box(win, 340, 44+len(items)*(rowH+4)+8)
 	body, back := s.dialogFrame(win, b, "Menu")
@@ -217,7 +253,7 @@ func (s *App) drawMenu(win image.Rectangle) {
 			hit = u.Button(r, it.label, it.ok)
 		}
 		if hit && it.ok {
-			closeFirst := it.label != "Export all frames as a sheet" && !strings.HasPrefix(it.label, "Layout")
+			closeFirst := it.label != "Settings..."
 			if closeFirst {
 				s.closeDialog()
 			}
@@ -226,6 +262,61 @@ func (s *App) drawMenu(win image.Rectangle) {
 		}
 	}
 	if !s.touchMode && u.Pressed && !u.Hover(b) && close {
+		s.closeDialog()
+	}
+	if s.escape() {
+		s.closeDialog()
+	}
+}
+
+// ---- settings ----
+
+// drawSettings is the Settings dialog: the look of the icons, the layout and
+// the scroll direction. A choice applies at once and is saved.
+func (s *App) drawSettings(win image.Rectangle) {
+	u := s.ui
+	rowH := vimgBtnH + 4
+	if s.touchMode {
+		rowH = dlgBtnH()
+	}
+	b := box(win, 380, 44+4*(rowH+6)+3*(ui.LineHeight+6)+16)
+	body, back := s.dialogFrame(win, b, "Settings")
+	if back {
+		return
+	}
+	y := body.Min.Y + 6
+	label := func(t string) {
+		u.Text(image.Rect(body.Min.X+10, y, body.Max.X-10, y+ui.LineHeight), t, u.Theme.TextDim)
+		y += ui.LineHeight + 4
+	}
+	// options lays names out in a grid of cols columns; it returns the one tapped.
+	options := func(names []string, cols, on int) int {
+		hit := -1
+		w := (body.Dx() - 20 - (cols-1)*6) / cols
+		for i, n := range names {
+			r := image.Rect(body.Min.X+10+(i%cols)*(w+6), y+(i/cols)*(rowH+6), body.Min.X+10+(i%cols)*(w+6)+w, y+(i/cols)*(rowH+6)+rowH)
+			if u.Toggle(r, n, i == on) {
+				hit = i
+			}
+		}
+		y += ((len(names)+cols-1)/cols)*(rowH+6) + 6
+		return hit
+	}
+	label("Icons")
+	if i := options(iconStyleNames[:], 3, int(s.iconStyle())); i >= 0 {
+		s.setIconStyle(iconStyle(i))
+	}
+	label("Layout")
+	lay := []string{"Auto", "Horizontal", "Vertical", "Combined"}
+	if i := options(lay, 2, int(s.pref)); i >= 0 {
+		s.setLayout(layout.Pref(i))
+	}
+	label("Scroll")
+	if i := options([]string{"Invert wheel panning"}, 1, map[bool]int{true: 0, false: -1}[!s.vimgPrefs.NoInvertScroll]); i >= 0 {
+		s.vimgPrefs.NoInvertScroll = !s.vimgPrefs.NoInvertScroll
+		s.saveVimgPrefs()
+	}
+	if !s.touchMode && u.Pressed && !u.Hover(b) {
 		s.closeDialog()
 	}
 	if s.escape() {
@@ -313,6 +404,9 @@ func (s *App) drawBrowser(win image.Rectangle) {
 	if save {
 		title = "Save as"
 	}
+	if d.kind == dlgImportPalette {
+		title = "Import a GIMP palette (.gpl)"
+	}
 	b := box(win, 560, 520)
 	body, back := s.dialogFrame(win, b, title)
 	if back {
@@ -397,23 +491,42 @@ func (s *App) drawEntries(list image.Rectangle) {
 	if s.touchMode {
 		rowH = dlgBtnH() + 4
 	}
-	content := len(d.entries) * rowH
+	// The rows: the recent files of the Open dialog on top, then the folder.
+	type row struct {
+		label  string
+		name   string // entry name (folder or file) in the folder
+		path   string // full path of a recent file
+		isDir  bool
+		header bool
+	}
+	var rows []row
+	if d.kind == dlgOpen && len(d.recent) > 0 {
+		rows = append(rows, row{label: "Recent files", header: true})
+		for _, f := range d.recent {
+			rows = append(rows, row{label: filepath.Base(f) + "   " + filepath.Dir(f), path: f})
+		}
+		rows = append(rows, row{label: "This folder", header: true})
+	}
+	for _, e := range d.entries {
+		rows = append(rows, row{label: e.name, name: e.name, isDir: e.isDir})
+	}
+	content := len(rows) * rowH
 	if u.Hover(list) && u.Wheel != 0 {
 		d.scroll -= int(u.Wheel * 40)
 	}
 	d.scroll = min(max(d.scroll, 0), max(0, content-list.Dy()))
 	u.Fill(list, u.Theme.Bg)
-	if len(d.entries) == 0 {
+	if len(rows) == 0 {
 		u.Text(image.Rect(list.Min.X+8, list.Min.Y+6, list.Max.X, list.Min.Y+6+ui.LineHeight), "Nothing to show here.", u.Theme.TextDim)
 	}
 	var enter string
 	var pick = -1
-	for i, e := range d.entries {
+	for i, e := range rows {
 		r := image.Rect(list.Min.X, list.Min.Y+i*rowH-d.scroll, list.Max.X, list.Min.Y+(i+1)*rowH-d.scroll)
 		if r.Max.Y <= list.Min.Y || r.Min.Y >= list.Max.Y {
 			continue
 		}
-		hover := u.Hover(r) && u.Hover(list)
+		hover := u.Hover(r) && u.Hover(list) && !e.header
 		if hover && u.Pressed {
 			if e.isDir {
 				enter = e.name
@@ -421,7 +534,7 @@ func (s *App) drawEntries(list image.Rectangle) {
 				pick = i
 			}
 		}
-		label := e.name
+		label := e.label
 		if e.isDir {
 			label += "/"
 		}
@@ -429,6 +542,9 @@ func (s *App) drawEntries(list image.Rectangle) {
 		col := u.Theme.Text
 		if e.isDir {
 			col = u.Theme.Accent
+		}
+		if e.header {
+			col = u.Theme.TextDim
 		}
 		sel := d.kind == dlgSaveAs && e.name == d.name
 		u.Emit(func(dst *ebiten.Image) {
@@ -451,10 +567,18 @@ func (s *App) drawEntries(list image.Rectangle) {
 	switch {
 	case enter != "":
 		d.setDir(filepath.Join(d.dir, enter))
+	case pick >= 0 && rows[pick].path != "":
+		file := rows[pick].path
+		s.closeDialog()
+		s.openFile(file)
 	case pick >= 0:
-		name := d.entries[pick].name
+		name := rows[pick].name
 		if d.kind == dlgSaveAs {
 			d.name, d.confirm = name, ""
+		} else if d.kind == dlgImportPalette {
+			file := filepath.Join(d.dir, name)
+			s.closeDialog()
+			s.importPaletteGPL(file)
 		} else {
 			file := filepath.Join(d.dir, name)
 			s.closeDialog()

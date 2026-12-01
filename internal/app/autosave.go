@@ -1,12 +1,14 @@
 package app
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
+	"io"
 	"os"
 	"path/filepath"
 	"time"
@@ -16,7 +18,7 @@ import (
 	"github.com/mefoxdev/vimg/internal/ui"
 )
 
-const autosaveInterval = 10 * time.Second
+const autosaveInterval = 60 * time.Second
 const autosaveName = "vimg-recovery.json"
 const maxSnapshotBytes = vimg.MaxFileBytes*2 + 4096
 
@@ -67,16 +69,55 @@ func (s *App) initRecovery() {
 		s.Logf("Cannot read recovery snapshot: %v", err)
 		return
 	}
-	var snap recoverySnapshot
-	if err := json.Unmarshal(b, &snap); err != nil || snap.Version != 1 || len(snap.Data) > vimg.MaxFileBytes {
-		s.Logf("Recovery snapshot is invalid; it was not deleted.")
+	snap, err := decodeSnapshot(b)
+	if err != nil { // a damaged copy is of no use and must never block the start
+		s.clearAutosave()
+		s.Logf("The recovery copy was damaged and was discarded: %v", err)
 		return
+	}
+	s.recovery = snap
+}
+
+// decodeSnapshot parses a recovery file strictly: known fields only, nothing
+// after the document, version 1 and a valid .vimg inside.
+func decodeSnapshot(b []byte) (*recoverySnapshot, error) {
+	var snap recoverySnapshot
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&snap); err != nil {
+		return nil, err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, errors.New("data after the document")
+	}
+	if snap.Version != 1 || len(snap.Data) > vimg.MaxFileBytes {
+		return nil, errors.New("unsupported version or size")
 	}
 	if _, err := vimg.Unmarshal(snap.Data); err != nil {
-		s.Logf("Recovery snapshot is invalid; it was not deleted: %v", err)
+		return nil, err
+	}
+	return &snap, nil
+}
+
+// dropStaleRecovery forgets the offered recovery copy of file when the file is
+// newer than the copy (it was changed elsewhere after the copy was made): the
+// copy would only overwrite newer work. A copy of another or an unsaved image
+// is always offered.
+func (s *App) dropStaleRecovery(file string) {
+	if s.recovery == nil || file == "" || s.recoveryFile == "" {
 		return
 	}
-	s.recovery = &snap
+	if abs, err := filepath.Abs(file); err != nil || abs != s.recovery.Path {
+		return // a copy of another image is still offered
+	}
+	fi, err1 := os.Stat(file)
+	ri, err2 := os.Stat(s.recoveryFile)
+	if err1 != nil || err2 != nil || !fi.ModTime().After(ri.ModTime()) {
+		return
+	}
+	s.recovery = nil
+	s.clearAutosave()
+	s.Logf("The recovery copy is older than %s and was discarded.", filepath.Base(file))
 }
 
 func (s *App) clearAutosave() {

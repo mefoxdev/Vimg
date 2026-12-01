@@ -1,0 +1,173 @@
+import math, os
+from PIL import Image
+
+PAL = dict(
+    W=(240,244,250), L=(184,192,210), G=(124,134,158), D=(66,74,94),
+    R=(255,92,92), B=(90,160,255), Bd=(46,108,208), Y=(255,206,64), Yl=(255,236,140),
+    O=(224,140,40), P=(255,150,170), N=(214,160,100), Gr=(110,210,120), K=(24,28,40))
+
+class Cv:
+    def __init__(s, n):
+        s.n=n; s.k=n/16; s.px=[[None]*n for _ in range(n)]
+    def each(s):
+        for y in range(s.n):
+            for x in range(s.n):
+                yield x,y,(x+.5)/s.k,(y+.5)/s.k
+    def paint(s, pred, c):
+        for x,y,u,v in s.each():
+            if pred(u,v): s.px[y][x]=c
+    def clear(s, pred):
+        for x,y,u,v in s.each():
+            if pred(x,y): s.px[y][x]=None
+    # shapes (coords in 16-unit space)
+    def seg(s,a,b,w,c):
+        ax,ay=a; bx,by=b; dx,dy=bx-ax,by-ay; L2=dx*dx+dy*dy or 1
+        def p(u,v):
+            t=max(0,min(1,((u-ax)*dx+(v-ay)*dy)/L2))
+            return math.hypot(u-ax-t*dx,v-ay-t*dy)<=w/2
+        s.paint(p,c)
+    def rect(s,x0,y0,x1,y1,c,ring=None):
+        def p(u,v):
+            if not(x0<=u<=x1 and y0<=v<=y1): return False
+            return ring is None or not(x0+ring<u<x1-ring and y0+ring<v<y1-ring)
+        s.paint(p,c)
+    def ell(s,cx,cy,rx,ry,c,ring=None):
+        def p(u,v):
+            if ((u-cx)/rx)**2+((v-cy)/ry)**2>1: return False
+            if ring is None: return True
+            return ((u-cx)/(rx-ring))**2+((v-cy)/(ry-ring))**2>=1
+        s.paint(p,c)
+    def poly(s,pts,c):
+        def p(u,v):
+            ins=False; j=len(pts)-1
+            for i in range(len(pts)):
+                xi,yi=pts[i]; xj,yj=pts[j]
+                if (yi>v)!=(yj>v) and u<(xj-xi)*(v-yi)/(yj-yi)+xi: ins=not ins
+                j=i
+            return ins
+        s.paint(p,c)
+    def dash(s):
+        d=max(2,int(2*s.k))
+        s.clear(lambda x,y: ((x+y)//d)%2==1)
+    def outline(s,c):
+        out=[[None]*s.n for _ in range(s.n)]
+        for y in range(s.n):
+            for x in range(s.n):
+                if s.px[y][x] is None:
+                    for dx,dy in((1,0),(-1,0),(0,1),(0,-1)):
+                        X,Y=x+dx,y+dy
+                        if 0<=X<s.n and 0<=Y<s.n and s.px[Y][X] is not None: out[y][x]=c;break
+        for y in range(s.n):
+            for x in range(s.n):
+                if out[y][x]: s.px[y][x]=out[y][x]
+    def image(s):
+        im=Image.new('RGBA',(s.n,s.n),(0,0,0,0))
+        for y in range(s.n):
+            for x in range(s.n):
+                c=s.px[y][x]
+                if c: im.putpixel((x,y),PAL[c]+(255,) if isinstance(c,str) else c+(255,))
+        return im
+
+def col(n): return PAL[n]
+
+def draw(name,n):
+    c=Cv(n); k=c.k
+    P=lambda **kw:kw
+    def band(f):  # predicate helper on s=u+v, d=u-v
+        return lambda u,v:f(u+v-16,u-v)
+    if name=='pencil':
+        def wd(d): return 2.3 if d>=-5 else 2.3*(d+13.5)/8.5
+        c.paint(band(lambda s,d: -13.5<=d<=13 and abs(s)<=wd(d)), col('Y'))
+        c.paint(band(lambda s,d: -5<=d<=7 and -2.3<=s<-0.7), col('Yl'))
+        c.paint(band(lambda s,d: -9.5<=d<=-5 and abs(s)<=wd(d)), col('N'))
+        c.paint(band(lambda s,d: -5<=d<=7 and 0.9<s<=2.3), col('O'))
+        c.paint(band(lambda s,d: d<-9.5 and abs(s)<=wd(d)), col('D'))
+        c.paint(band(lambda s,d: 7<d<=9 and abs(s)<=2.3), col('L'))
+        c.paint(band(lambda s,d: 7<d<=9 and 0.9<s<=2.3), col('G'))
+        c.paint(band(lambda s,d: 9<d<=13 and abs(s)<=2.3), col('P'))
+    elif name=='eraser':
+        c.paint(band(lambda s,d: abs(s)<=3.6 and -8<=d<=8), col('L'))
+        c.paint(band(lambda s,d: abs(s)<=3.6 and 0<d<=8), col('P'))
+        c.paint(band(lambda s,d: abs(s)<=3.6 and -0.4<=d<=0.4), col('G'))
+        c.paint(band(lambda s,d: 2.4<s<=3.6 and -8<=d<=8), col('G'))
+        c.paint(band(lambda s,d: 2.4<s<=3.6 and 0<d<=8), col('R'))
+        c.seg((1.5,14.5),(10,14.5),1.2,col('L'))
+    elif name=='fill':
+        c.poly([(2,8.5),(8,2.5),(13,7.5),(7,13.5)],col('L'))
+        c.poly([(2.5,8),(13,8),(7,13.5)],col('B'))
+        c.seg((2,8.2),(13.2,8.2),1.2,col('W'))
+        c.seg((5,5.5),(3.2,3.2),1.1,col('G')); c.seg((3.2,3.2),(6.2,1.3),1.1,col('G'))
+        c.poly([(14,10),(15.2,12.2),(14,13.6),(12.8,12.2)],col('B'))
+    elif name=='pick':
+        c.seg((10.5,5.5),(4.5,11.5),3.2,col('L'))
+        c.seg((9.6,6.4),(5.2,10.8),1.6,col('B'))
+        c.seg((4.5,11.5),(1.6,14.4),1.5,col('D'))
+        c.seg((9.5,3.5),(12.5,6.5),3.4,col('G'))
+        c.ell(12.6,3.4,2.6,2.6,col('W'))
+        c.ell(12.6,3.4,1.2,1.2,col('L'))
+    elif name=='line':
+        c.seg((3,13),(13,3),1.9,col('W'))
+        c.rect(1,11,5,15,col('B')); c.rect(11,1,15,5,col('B'))
+    elif name=='rect':
+        c.rect(2,3,14,13,col('W'),ring=1.8)
+    elif name=='ellipse':
+        c.ell(8,8,6.8,5.4,col('W'),ring=1.8)
+    elif name=='selrect':
+        c.rect(1.5,2.5,14.5,13.5,col('B'),ring=1.6); c.dash()
+    elif name=='selellipse':
+        c.ell(8,8,7,6,col('B'),ring=1.6); c.dash()
+    elif name=='wand':
+        c.seg((2.5,13.5),(8.5,7.5),2.3,col('L'))
+        c.seg((8.5,7.5),(10.4,5.6),2.3,col('W'))
+        c.seg((2.5,13.5),(5,11),1.2,col('G'))
+        c.rect(11.5-.6,0.5,11.5+.6,8.5,col('Y')); c.rect(7.5,3.6,15.5,4.8,col('Y'))
+        c.rect(2.2,2.2,4.2,4.2,col('Yl')); c.rect(12.4,10.4,14.2,12.2,col('Yl'))
+    elif name=='selcolor':
+        c.rect(1.5,1.5,14.5,14.5,col('B'),ring=1.4); c.dash()
+        c.rect(4,4,7.4,7.4,col('R')); c.rect(8.6,4,12,7.4,col('Y'))
+        c.rect(4,8.6,7.4,12,col('Gr')); c.rect(8.6,8.6,12,12,col('B'))
+    elif name=='movesel':
+        c.seg((8,2.5),(8,13.5),1.7,col('W')); c.seg((2.5,8),(13.5,8),1.7,col('W'))
+        c.poly([(8,0.3),(5.4,3.4),(10.6,3.4)],col('W')); c.poly([(8,15.7),(5.4,12.6),(10.6,12.6)],col('W'))
+        c.poly([(0.3,8),(3.4,5.4),(3.4,10.6)],col('W')); c.poly([(15.7,8),(12.6,5.4),(12.6,10.6)],col('W'))
+    elif name=='clearsel':
+        c.rect(1.5,1.5,14.5,14.5,col('B'),ring=1.4); c.dash()
+        c.seg((5,5),(11,11),1.9,col('R')); c.seg((11,5),(5,11),1.9,col('R'))
+    elif name=='crop':
+        c.seg((4.2,1),(4.2,11.8),1.9,col('W')); c.seg((3.3,11.8),(15,11.8),1.9,col('W'))
+        c.seg((1,4.2),(11.8,4.2),1.9,col('W')); c.seg((11.8,3.3),(11.8,15),1.9,col('W'))
+    elif name=='filled':
+        c.rect(2.2,2.2,13.8,13.8,col('W')); c.rect(4,4,12,12,col('B'))
+    elif name=='center':
+        c.ell(8,8,4.4,4.4,col('W'),ring=1.6)
+        for a,b in(((8,0.5),(8,3.4)),((8,12.6),(8,15.5)),((0.5,8),(3.4,8)),((12.6,8),(15.5,8))):
+            c.seg(a,b,1.6,col('W'))
+        c.ell(8,8,1.3,1.3,col('R'))
+    if n==32: c.outline(col('K'))
+    return c
+
+NAMES=['pencil','eraser','fill','pick','line','rect','ellipse','selrect','selellipse','wand','selcolor','movesel','clearsel','crop','filled','center']
+here=os.path.dirname(os.path.abspath(__file__))
+for n in (16,32):
+    os.makedirs(f'{here}/{n}',exist_ok=True)
+    for nm in NAMES: draw(nm,n).image().save(f'{here}/{n}/{nm}.png')
+# preview sheet
+BG=(57,61,77); SEL=(47,95,158); T=(30,32,42)
+cell=84
+W=cell*len(NAMES)//2; 
+sheet=Image.new('RGB',(8*cell,(2*2)*cell+20),T)
+for row,(n,scale) in enumerate(((16,4),(32,2))):
+    for i,nm in enumerate(NAMES):
+        im=draw(nm,n).image().resize((n*scale,n*scale),Image.NEAREST)
+        gx,gy=(i%8)*cell,(row*2+i//8)*cell+10
+        bg=Image.new('RGB',(cell-6,cell-6),SEL if nm=='pencil' else BG)
+        sheet.paste(bg,(gx+3,gy+3))
+        sheet.paste(im,(gx+3+(cell-6-n*scale)//2,gy+3+(cell-6-n*scale)//2),im)
+sheet.save(f'{here}/preview.png')
+# true-size strip (as on phone: 16x -> 3x, 32 -> 1.5? show 16@2x and 32@1x)
+strip=Image.new('RGB',(16*70,2*70),T)
+for row,(n,scale) in enumerate(((16,3),(32,1.5))):
+    for i,nm in enumerate(NAMES):
+        sz=int(n*scale); im=draw(nm,n).image().resize((sz,sz),Image.NEAREST)
+        strip.paste(Image.new('RGB',(66,66),BG),(i*70,row*70+2)); strip.paste(im,(i*70+(66-sz)//2,row*70+2+(66-sz)//2),im)
+strip.save(f'{here}/strip.png')
