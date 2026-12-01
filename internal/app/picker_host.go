@@ -166,6 +166,10 @@ const unavailablePrefix = "unavailable: "
 
 // openDoc opens the contents of a document of the system picker.
 func (s *App) openDoc(uri, name string, data []byte) {
+	if s.recovery != nil {
+		s.Logf("Choose Recover or Discard before opening another image.")
+		return
+	}
 	name = filepath.Base(strings.ReplaceAll(name, `\`, "/"))
 	limit := vimg.MaxFileBytes
 	switch {
@@ -192,6 +196,7 @@ func (s *App) openDoc(uri, name string, data []byte) {
 		return
 	}
 	s.vimgGuard("opening "+name, func() {
+		s.clearAutosave()
 		old := s.vimg
 		if isPNGFile(name) {
 			s.vimg = newVimgState("", strings.TrimSuffix(name, filepath.Ext(name))+vimg.Ext, d, &old)
@@ -243,6 +248,7 @@ func (s *App) writeDoc(uri, name string) bool {
 	}
 	v.uri, v.uriName, v.path, v.suggest = uri, name, "", ""
 	v.ed.Hist.MarkSaved()
+	s.clearAutosave()
 	s.noteRecentDoc(uri, name)
 	s.Logf("Saved %s (%d KB)", name, (len(data)+1023)/1024)
 	return true
@@ -266,6 +272,11 @@ func (s *App) saveDoc(after func()) (saved, asking bool) {
 		s.askSaveAs(after)
 		return false, s.dlg != nil || s.pickWait != nil
 	case v.path == "":
+		s.askSaveAs(after)
+		return false, s.dlg != nil || s.pickWait != nil
+	}
+	if v.sourceHash != "" && hashSource(v.path) != v.sourceHash {
+		s.Logf("Original changed or is unavailable; use Save As to avoid overwriting it.")
 		s.askSaveAs(after)
 		return false, s.dlg != nil || s.pickWait != nil
 	}

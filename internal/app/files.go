@@ -34,15 +34,21 @@ func isPNGFile(name string) bool { return strings.EqualFold(filepath.Ext(name), 
 
 // readVimg loads a document.
 func readVimg(file string) (*vimg.Doc, error) {
+	d, _, err := readVimgWithHash(file)
+	return d, err
+}
+
+func readVimgWithHash(file string) (*vimg.Doc, string, error) {
 	if !isVimgFile(file) {
-		return nil, fmt.Errorf("%q is not a %s file", file, vimg.Ext)
+		return nil, "", fmt.Errorf("%q is not a %s file", file, vimg.Ext)
 	}
 	dir, name := split(file)
 	data, err := projfs.ReadFile(dir, name, vimg.MaxFileBytes)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return vimg.Unmarshal(data)
+	d, err := vimg.Unmarshal(data)
+	return d, hashBytes(data), err
 }
 
 // readPNG decodes a PNG file into a document (one frame, one layer).
@@ -140,6 +146,10 @@ func (v *vimgState) name() string {
 // open image has unsaved changes the user is asked first. It reports whether
 // the file was opened at once.
 func (s *App) openFile(file string) bool {
+	if s.recovery != nil {
+		s.Logf("Choose Recover or Discard before opening another image.")
+		return false
+	}
 	if isPNGFile(file) {
 		err := s.importPNG(file)
 		if err != nil {
@@ -158,14 +168,16 @@ func (s *App) openVimg(file string) bool {
 	if v.open() && v.path == file {
 		return true
 	}
-	d, err := readVimg(file)
+	d, sourceHash, err := readVimgWithHash(file)
 	if err != nil {
 		s.Logf("Cannot open %s: %v", file, err)
 		return false
 	}
 	return s.vimgGuard("opening "+filepath.Base(file), func() {
+		s.clearAutosave()
 		old := s.vimg
 		s.vimg = newVimgState(file, "", d, &old)
+		s.vimg.sourceHash = sourceHash
 		s.vimg.focus = true
 		s.dir = filepath.Dir(file)
 		s.noteRecent(file)
@@ -191,6 +203,7 @@ func (s *App) newImage(w, h int) error {
 		return nil
 	}
 	old := s.vimg
+	s.clearAutosave()
 	s.vimg = newVimgState("", "untitled", d, &old)
 	s.vimg.focus = true
 	s.Logf("New image %d×%d (not saved yet)", w, h)
@@ -214,6 +227,7 @@ func (s *App) importPNG(file string) error {
 		return err
 	}
 	old := s.vimg
+	s.clearAutosave()
 	s.vimg = newVimgState("", strings.TrimSuffix(filepath.Base(file), filepath.Ext(file))+vimg.Ext, d, &old)
 	s.vimg.focus = true
 	s.vimg.suggest = strings.TrimSuffix(file, filepath.Ext(file)) + vimg.Ext
@@ -255,8 +269,10 @@ func (s *App) saveTo(file string) bool {
 		file = abs
 	}
 	v.path, v.suggest, v.uri, v.uriName = file, "", "", ""
+	v.sourceHash = hashBytes(data)
 	s.dir = filepath.Dir(file)
 	v.ed.Hist.MarkSaved()
+	s.clearAutosave()
 	s.noteRecent(file)
 	s.Logf("Saved %s (%d KB)", name, (len(data)+1023)/1024)
 	return true

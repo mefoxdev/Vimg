@@ -44,11 +44,15 @@ type Options struct {
 
 // App is the whole editor. It implements ebiten.Game.
 type App struct {
-	ui        *ui.Context
-	vimg      vimgState
-	vimgPrefs vimgPrefs
-	vimgOut   map[string]string // .vimg -> PNG its Export PNG wrote this session
-	prefsFile string
+	ui           *ui.Context
+	vimg         vimgState
+	vimgPrefs    vimgPrefs
+	vimgOut      map[string]string // .vimg -> PNG its Export PNG wrote this session
+	prefsFile    string
+	recoveryFile string
+	recovery     *recoverySnapshot
+	startPath    string
+	lastAutosave time.Time
 
 	hostMu     sync.Mutex // guards host, permResult (set from the host app's threads)
 	host       Exporter
@@ -107,7 +111,10 @@ func New(o Options) *App {
 	}
 	s.vimg = vimgState{newW: "32", newH: "32", animFormFor: -2, zoom: 8}
 	setMetrics(s.touchMode)
-	if o.Path != "" {
+	s.initRecovery()
+	if s.recovery != nil {
+		s.startPath = o.Path
+	} else if o.Path != "" {
 		s.openFile(o.Path)
 	}
 	return s
@@ -202,11 +209,17 @@ func (s *App) update() error {
 		s.requestClose()
 	}
 	if s.quit {
+		s.clearAutosave()
 		return ebiten.Termination
 	}
 	s.pollExportPermission()
 	s.pollPicker()
-	s.frame()
+	if s.recovery != nil {
+		s.drawRecovery(image.Rect(0, 0, s.w, s.h))
+	} else {
+		s.frame()
+		s.autosaveTick(now)
+	}
 	s.liftForKeyboard(u.PublishKeyboard())
 	if s.vimg.open() {
 		if t := s.title(); t != s.lastTitle {
@@ -250,6 +263,10 @@ func (s *App) title() string {
 
 // requestClose ends the program, asking first if the image has unsaved changes.
 func (s *App) requestClose() {
+	if s.recovery != nil {
+		s.Logf("Choose Recover or Discard before closing.")
+		return
+	}
 	if !s.vimg.open() {
 		s.quit = true
 		return
@@ -359,6 +376,10 @@ func (s *App) pollDropped() {
 
 // openData opens the contents of a dropped file.
 func (s *App) openData(name string, data []byte) {
+	if s.recovery != nil {
+		s.Logf("Choose Recover or Discard before opening another image.")
+		return
+	}
 	var d *vimg.Doc
 	var err error
 	switch {
@@ -378,6 +399,7 @@ func (s *App) openData(name string, data []byte) {
 		title = name[:len(name)-len(filepath.Ext(name))] + vimg.Ext
 	}
 	s.vimgGuard("opening "+name, func() {
+		s.clearAutosave()
 		old := s.vimg
 		s.vimg = newVimgState("", title, d, &old)
 		s.vimg.focus = true
@@ -438,6 +460,7 @@ func (s *App) SetDir(dir string) {
 			s.pref = p
 		}
 	}
+	s.initRecovery()
 }
 
 // OpenFile opens a .vimg or .png file (asking first if the open image has
