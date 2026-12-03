@@ -39,6 +39,7 @@ const (
 	toolLine
 	toolRect
 	toolEllipse
+	toolTriangle
 	toolSelRect
 	toolSelEllipse
 	toolWand
@@ -48,7 +49,7 @@ const (
 )
 
 var vimgToolNames = [numVimgTools]string{
-	"Pencil", "Eraser", "Fill", "Eyedropper", "Line", "Rectangle", "Ellipse",
+	"Pencil", "Eraser", "Fill", "Eyedropper", "Line", "Rectangle", "Ellipse", "Triangle",
 	"Select: rectangle", "Select: ellipse", "Magic wand", "Select: by color index",
 	"Move selection",
 }
@@ -61,6 +62,7 @@ var vimgToolHints = [numVimgTools]string{
 	"Drag from the start to the end of the line.",
 	"Drag a rectangle; Fill shapes switches outline / filled.",
 	"Drag an ellipse; Fill shapes switches outline / filled.",
+	"Drag a triangle; Fill shapes switches outline / filled.",
 	"Selection of this frame and layer replaces the previous one.",
 	"Selection of this frame and layer replaces the previous one.",
 	"Selects the connected area of one color index.",
@@ -71,7 +73,7 @@ var vimgToolHints = [numVimgTools]string{
 // wraps reports the tools whose strokes wrap around the edges in wrap draw.
 func (t vimgTool) wraps() bool { return t == toolPencil || t == toolEraser || t == toolLine }
 
-func (t vimgTool) isShape() bool { return t == toolLine || t == toolRect || t == toolEllipse }
+func (t vimgTool) isShape() bool { return t >= toolLine && t <= toolTriangle }
 func (t vimgTool) isSelect() bool {
 	return t == toolSelRect || t == toolSelEllipse
 }
@@ -122,11 +124,12 @@ const (
 
 // vimgDrag is the tool gesture in progress.
 type vimgDrag struct {
-	button     int // 0 left, 1 right
-	tool       vimgTool
-	start, end [2]int
-	stroke     *editor.Stroke
-	erase      int // palette index the eraser writes
+	button      int // 0 left, 1 right
+	tool        vimgTool
+	start, end  [2]int
+	stroke      *editor.Stroke
+	erase       int // palette index the eraser writes
+	ctrl, shift bool
 }
 
 // vimgState is the state of the Vimg panel: one open document at a time.
@@ -148,6 +151,8 @@ type vimgState struct {
 	hexFocus     bool
 
 	leftTool, rightTool vimgTool
+	shapeMenuOpen       bool
+	shapeMenuPos        image.Point
 	filled              bool
 	sel                 *editor.Selection
 	clip                *editor.Clip // the selection clipboard (palette indices of this document)
@@ -906,7 +911,7 @@ func (s *App) startDrag(button int, t vimgTool, x, y int, in vimgPointer) {
 			v.selectColor(i)
 		}
 		v.drag = nil
-	case toolPencil, toolEraser, toolLine, toolRect, toolEllipse:
+	case toolPencil, toolEraser, toolLine, toolRect, toolEllipse, toolTriangle:
 		st, err := v.ed.BeginStroke(v.frame, v.layer, v.sel)
 		if err != nil {
 			s.Logf("Cannot draw: %v", err)
@@ -926,6 +931,7 @@ func (s *App) startDrag(button int, t vimgTool, x, y int, in vimgPointer) {
 			}
 			d.erase = idx
 		}
+		d.ctrl, d.shift = in.Ctrl, in.Shift
 		s.paintDrag(d)
 	}
 }
@@ -941,16 +947,65 @@ func (s *App) paintDrag(d *vimgDrag) {
 			c = d.erase
 		}
 		st.Freehand(d.end[0], d.end[1], c)
-	case toolLine:
+	case toolLine, toolRect, toolEllipse, toolTriangle:
+		x0, y0, x1, y1 := shapeBounds(d.start, d.end, d.tool, d.ctrl, d.shift)
+		shape := editor.ShapeLine
+		switch d.tool {
+		case toolRect:
+			shape = editor.ShapeRect
+		case toolEllipse:
+			shape = editor.ShapeEllipse
+		case toolTriangle:
+			shape = editor.ShapeTriangle
+		}
+		fill := s.fillStyle()
+		if d.tool == toolLine {
+			fill = editor.FillNone
+		}
 		st.Reset()
-		st.Shape(editor.ShapeLine, false, d.start[0], d.start[1], d.end[0], d.end[1], v.color)
-	case toolRect:
-		st.Reset()
-		st.ShapeFill(editor.ShapeRect, s.fillStyle(), d.start[0], d.start[1], d.end[0], d.end[1], v.color, v.secondary())
-	case toolEllipse:
-		st.Reset()
-		st.ShapeFill(editor.ShapeEllipse, s.fillStyle(), d.start[0], d.start[1], d.end[0], d.end[1], v.color, v.secondary())
+		st.ShapeFill(shape, fill, x0, y0, x1, y1, v.color, v.secondary())
 	}
+}
+
+// Ctrl grows shapes around the initial point; Shift constrains the box to a
+// square (or snaps a line to horizontal, vertical or a 45-degree diagonal).
+func shapeBounds(start, end [2]int, tool vimgTool, ctrl, shift bool) (x0, y0, x1, y1 int) {
+	dx, dy := end[0]-start[0], end[1]-start[1]
+	if shift {
+		if tool == toolLine {
+			switch {
+			case absInt(dx)*2 < absInt(dy):
+				dx = 0
+			case absInt(dy)*2 < absInt(dx):
+				dy = 0
+			default:
+				n := max(absInt(dx), absInt(dy))
+				dx, dy = signInt(dx)*n, signInt(dy)*n
+			}
+		} else {
+			n := max(absInt(dx), absInt(dy))
+			dx, dy = signInt(dx)*n, signInt(dy)*n
+		}
+	}
+	x0, y0, x1, y1 = start[0], start[1], start[0]+dx, start[1]+dy
+	if ctrl {
+		x0 -= dx
+		y0 -= dy
+	}
+	return
+}
+
+func absInt(n int) int {
+	if n < 0 {
+		return -n
+	}
+	return n
+}
+func signInt(n int) int {
+	if n < 0 {
+		return -1
+	}
+	return 1
 }
 
 // continueDrag follows the pointer while a tool button is held and finishes
@@ -989,6 +1044,7 @@ func (s *App) continueDrag(view, rect image.Rectangle, in vimgPointer) {
 			}
 		}
 		if d.stroke != nil {
+			d.ctrl, d.shift = in.Ctrl, in.Shift
 			s.paintDrag(d)
 		}
 	}

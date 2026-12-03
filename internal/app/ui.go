@@ -235,6 +235,8 @@ func vimgToolKey(k ebiten.Key) (vimgTool, bool) {
 		return toolRect, true
 	case ebiten.KeyO:
 		return toolEllipse, true
+	case ebiten.KeyT:
+		return toolTriangle, true
 	case ebiten.KeyS:
 		return toolSelRect, true
 	case ebiten.KeyW:
@@ -246,7 +248,7 @@ func vimgToolKey(k ebiten.Key) (vimgTool, bool) {
 }
 
 var vimgToolKeyList = []ebiten.Key{ebiten.KeyP, ebiten.KeyE, ebiten.KeyF, ebiten.KeyI, ebiten.KeyL, ebiten.KeyR,
-	ebiten.KeyO, ebiten.KeyS, ebiten.KeyW, ebiten.KeyM}
+	ebiten.KeyO, ebiten.KeyT, ebiten.KeyS, ebiten.KeyW, ebiten.KeyM}
 
 // toolKeyPressed assigns the left-button tool if a tool key was just pressed.
 func toolKeyPressed(v *vimgState) bool {
@@ -399,26 +401,50 @@ func (s *App) vimgTools(r image.Rectangle) {
 		})
 	}
 	for t := vimgTool(0); t < numVimgTools; t++ {
+		if t == toolRect || t == toolEllipse || t == toolTriangle {
+			continue // all drawing shapes share the Line slot
+		}
 		rr, ok := cell()
 		if !ok {
 			continue
 		}
 		l, rt := v.leftTool == t, v.rightTool == t
+		ic := vimgIcon(t)
+		if t == toolLine {
+			l, rt = v.leftTool.isShape(), v.rightTool.isShape()
+			if l {
+				ic = vimgIcon(v.leftTool)
+			} else if rt {
+				ic = vimgIcon(v.rightTool)
+			}
+		}
 		tip := vimgToolNames[t] + ": " + vimgToolHints[t]
 		if s.touchMode {
 			// fingers have one tool: no right tool, no button markers
-			icon(rr, vimgIcon(t), l, true, false, false)
+			icon(rr, ic, l, true, false, false)
 		} else {
-			icon(rr, vimgIcon(t), l || rt, true, l, rt)
-			tip += " (left click: left button, right click: right button)"
+			icon(rr, ic, l || rt, true, l, rt)
+			if t == toolLine {
+				tip = "Shapes: left click selects; right click chooses line, rectangle, ellipse or triangle."
+			} else {
+				tip += " (left click: left button, right click: right button)"
+			}
 		}
 		if u.Hover(rr) {
 			v.tip = tip
 			if u.Pressed {
-				v.assignTool(0, t)
+				if t == toolLine && v.leftTool.isShape() {
+					v.assignTool(0, v.leftTool)
+				} else {
+					v.assignTool(0, t)
+				}
 			}
 			if u.RightPressed && !s.touchMode {
-				v.assignTool(1, t)
+				if t == toolLine {
+					v.shapeMenuOpen, v.shapeMenuPos = true, image.Pt(rr.Max.X, rr.Min.Y)
+				} else {
+					v.assignTool(1, t)
+				}
 			}
 		}
 	}
@@ -440,7 +466,7 @@ func (s *App) vimgTools(r image.Rectangle) {
 	if other(iconCrop, "Crop to the selection: a solid rectangle. Crops every frame and layer.", false, v.sel != nil) {
 		s.cropToSelection()
 	}
-	if other(iconFilled, "Fill shapes: on = filled rectangle/ellipse, off = outline.", v.filled, true) {
+	if other(iconFilled, "Fill shapes: on = filled rectangle/ellipse/triangle, off = outline.", v.filled, true) {
 		v.filled = !v.filled
 		v.cancelDrag()
 	}

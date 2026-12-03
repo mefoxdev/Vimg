@@ -65,6 +65,40 @@ func Rect(x0, y0, x1, y1 int, plot func(x, y int)) {
 	}
 }
 
+// Triangle draws an isosceles triangle inside the box: the apex is centered
+// on the top edge and the base spans the bottom edge.
+func Triangle(x0, y0, x1, y1 int, plot func(x, y int)) {
+	ax, ay, bx, by := order(x0, y0, x1, y1)
+	mid := (ax + bx) / 2
+	Line(mid, ay, ax, by, plot)
+	Line(ax, by, bx, by, plot)
+	Line(bx, by, mid, ay, plot)
+}
+
+// FillTriangleClip fills the triangle, limiting work to the visible area.
+func FillTriangleClip(x0, y0, x1, y1, cx0, cy0, cx1, cy1 int, plot func(x, y int)) {
+	ax, ay, bx, by := order(x0, y0, x1, y1)
+	if ay == by {
+		for x := max(ax, cx0); x <= min(bx, cx1); x++ {
+			if ay >= cy0 && ay <= cy1 {
+				plot(x, ay)
+			}
+		}
+		return
+	}
+	left, right := make([]int, by-ay+1), make([]int, by-ay+1)
+	for i := range left {
+		left[i], right[i] = bx, ax
+	}
+	Line((ax+bx)/2, ay, ax, by, func(x, y int) { left[y-ay] = min(left[y-ay], x) })
+	Line(bx, by, (ax+bx)/2, ay, func(x, y int) { right[y-ay] = max(right[y-ay], x) })
+	for y := max(ay, cy0); y <= min(by, cy1); y++ {
+		for x := max(left[y-ay], cx0); x <= min(right[y-ay], cx1); x++ {
+			plot(x, y)
+		}
+	}
+}
+
 // FillRect draws every pixel of the rectangle.
 func FillRect(x0, y0, x1, y1 int, plot func(x, y int)) {
 	ax, ay, bx, by := order(x0, y0, x1, y1)

@@ -32,9 +32,10 @@ func (s *App) frame() {
 	var restore func()
 	wasOpen := s.dlg != nil
 	menuWasOpen := v.refMenuOpen
+	shapeWasOpen := v.shapeMenuOpen
 	if s.dlg != nil {
 		restore = u.Mute() // the dialog takes all input
-	} else if menuWasOpen {
+	} else if menuWasOpen || shapeWasOpen {
 		restore = u.Mute()
 	}
 	if !v.open() {
@@ -52,6 +53,12 @@ func (s *App) frame() {
 			u.Pressed, u.RightPressed = false, false
 		}
 		s.drawReferenceMenu(l.Window, menuWasOpen)
+	}
+	if s.dlg == nil && v.open() && v.shapeMenuOpen {
+		if !shapeWasOpen {
+			u.Pressed, u.RightPressed = false, false
+		}
+		s.drawShapeMenu(l.Window, shapeWasOpen)
 	}
 	if s.dlg != nil {
 		if !wasOpen {

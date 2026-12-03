@@ -812,8 +812,8 @@ func TestIconsExistAndDiffer(t *testing.T) {
 			seen[string(key)] = i
 		}
 	}
-	if int(numVimgIcons) != 20 {
-		t.Fatalf("%d icons: 12 tools + clear, crop, fill shapes, center + round, perfect, symm, dither", numVimgIcons)
+	if int(numVimgIcons) != 21 {
+		t.Fatalf("%d icons: 13 tools + 8 extras", numVimgIcons)
 	}
 }
 

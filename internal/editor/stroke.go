@@ -150,6 +150,7 @@ const (
 	ShapeLine Shape = iota
 	ShapeRect
 	ShapeEllipse
+	ShapeTriangle
 )
 
 // Shape draws a line, rectangle or ellipse between two corners, outline or
@@ -198,6 +199,10 @@ func (s *Stroke) ShapeFill(shape Shape, fill FillStyle, x0, y0, x1, y1, c, c2 in
 		// clip first so a huge rectangle costs only its visible part
 		ax, ay, bx, by := order(x0, y0, x1, y1)
 		FillRect(max(ax, 0), max(ay, 0), min(bx, s.w-1), min(by, s.h-1), put)
+	case shape == ShapeTriangle && !filled:
+		Triangle(x0, y0, x1, y1, stamp)
+	case shape == ShapeTriangle:
+		FillTriangleClip(x0, y0, x1, y1, 0, 0, s.w-1, s.h-1, put)
 	case !filled:
 		Ellipse(x0, y0, x1, y1, stamp)
 	default:

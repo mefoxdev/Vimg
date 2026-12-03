@@ -312,11 +312,20 @@ func (s *App) touchBar(r image.Rectangle) {
 func (s *App) touchTools(tl layout.TouchLayout) {
 	u, v := s.ui, &s.vimg
 	u.Fill(tl.Tools, u.Theme.Panel)
-	n := int(numVimgTools) + numToolExtras
+	tools := []vimgTool{toolPencil, toolEraser, toolFill, toolPick, toolLine,
+		toolSelRect, toolSelEllipse, toolWand, toolSelColor, toolMoveSel}
+	selected := 0
+	for i, t := range tools {
+		if v.leftTool == t || (t == toolLine && v.leftTool.isShape()) {
+			selected = i
+			break
+		}
+	}
+	n := len(tools) + numToolExtras
 	view, content := tl.Tools.Dy(), tl.ToolContent(n)
-	if v.toolSeen != int(v.leftTool)+1 {
-		v.toolSeen = int(v.leftTool) + 1
-		v.toolScr.Set(float64(layout.EnsureVisible(int(math.Round(v.toolScr.Off)), int(v.leftTool)*tl.ToolCell, (int(v.leftTool)+1)*tl.ToolCell, view)), float64(max(content-view, 0)))
+	if v.toolSeen != selected+1 {
+		v.toolSeen = selected + 1
+		v.toolScr.Set(float64(layout.EnsureVisible(int(math.Round(v.toolScr.Off)), selected*tl.ToolCell, (selected+1)*tl.ToolCell, view)), float64(max(content-view, 0)))
 	}
 	off := s.scrollStep("tools", &v.toolScr, toolScroll, tl.Tools, false, content-view)
 	cells := tl.ToolRects(n, off)
@@ -348,14 +357,26 @@ func (s *App) touchTools(tl layout.TouchLayout) {
 		})
 		return hover && u.Pressed && s.tapOK("tools")
 	}
-	for t := vimgTool(0); t < numVimgTools; t++ {
-		if icon(int(t), vimgIcon(t), v.leftTool == t, true, vimgToolNames[t]) {
+	for i, t := range tools {
+		ic := vimgIcon(t)
+		if t == toolLine && v.leftTool.isShape() {
+			ic = vimgIcon(v.leftTool)
+		}
+		if icon(i, ic, v.leftTool == t || (t == toolLine && v.leftTool.isShape()), true, vimgToolNames[t]) {
 			v.tpage = tpNone
-			v.assignTool(0, t)
-			s.Logf("%s: %s", vimgToolNames[t], vimgToolHints[t])
+			if t == toolLine {
+				if v.leftTool.isShape() {
+					v.shapeMenuOpen, v.shapeMenuPos = true, image.Pt(cells[i].Max.X, cells[i].Min.Y)
+				} else {
+					v.assignTool(0, toolLine)
+				}
+			} else {
+				v.assignTool(0, t)
+				s.Logf("%s: %s", vimgToolNames[t], vimgToolHints[t])
+			}
 		}
 	}
-	i := int(numVimgTools)
+	i := len(tools)
 	if icon(i, iconClearSel, false, true, "deselect") {
 		v.deselect()
 	}

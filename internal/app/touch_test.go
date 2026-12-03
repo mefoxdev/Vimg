@@ -613,7 +613,7 @@ func TestTouchToolColumnScrollsAndKeepsTheToolVisible(t *testing.T) {
 		if _, ok := rs["tool center"]; !ok {
 			t.Fatalf("%v: the last button is not reachable (offset %d)", sz, int(v.toolScr.Off))
 		}
-		if _, ok := rs["tool "+vimgToolNames[toolPencil]]; ok && s.tl.ToolContent(16) > col.Dy() {
+		if _, ok := rs["tool "+vimgToolNames[toolPencil]]; ok && s.tl.ToolContent(18) > col.Dy() {
 			if r := rs["tool "+vimgToolNames[toolPencil]]; r.Dy() >= layout.TouchTarget-2 {
 				t.Fatalf("%v: the first tool is fully visible at the end of a scrolled column", sz)
 			}
@@ -625,8 +625,8 @@ func TestTouchToolColumnScrollsAndKeepsTheToolVisible(t *testing.T) {
 		if int(v.toolScr.Off) != 0 {
 			t.Fatalf("%v: offset %d after dragging back", sz, int(v.toolScr.Off))
 		}
-		tap(s, center(find(t, s, "tool "+vimgToolNames[toolEllipse])))
-		if _, ok := toolRects()["tool "+vimgToolNames[toolEllipse]]; !ok || v.leftTool != toolEllipse {
+		tap(s, center(find(t, s, "tool "+vimgToolNames[toolLine])))
+		if _, ok := toolRects()["tool "+vimgToolNames[toolLine]]; !ok || v.leftTool != toolLine {
 			t.Fatalf("%v: tool %v", sz, v.leftTool)
 		}
 		// the current tool is scrolled into view when it changes (e.g. by key)
@@ -845,7 +845,7 @@ func TestTouchToolColumnCoastsAndStopsAtTheEnd(t *testing.T) {
 		t.Fatal("no fling")
 	}
 	settle(s)
-	maxOff := float64(s.tl.ToolContent(int(numVimgTools)+numToolExtras) - col.Dy())
+	maxOff := float64(s.tl.ToolContent(10+numToolExtras) - col.Dy())
 	if v.toolScr.Off != maxOff {
 		t.Fatalf("the fling stops at the end: %v of %v", v.toolScr.Off, maxOff)
 	}

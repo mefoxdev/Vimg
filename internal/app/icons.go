@@ -57,7 +57,7 @@ func parseIconStyle(s string) iconStyle {
 var iconFiles embed.FS
 
 // iconFileNames follows the order of vimgIcon (the tools, then the extras).
-var iconFileNames = [numVimgIcons]string{"pencil", "eraser", "fill", "pick", "line", "rect", "ellipse",
+var iconFileNames = [numVimgIcons]string{"pencil", "eraser", "fill", "pick", "line", "rect", "ellipse", "triangle",
 	"selrect", "selellipse", "wand", "selcolor", "movesel", "clearsel", "crop", "filled", "center", "round", "perfect", "symm", "dither"}
 
 // iconBitmap decodes icon i of a style from the embedded files (nil if the
