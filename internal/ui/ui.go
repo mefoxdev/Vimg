@@ -436,12 +436,12 @@ func abs(a int) int {
 // Mute hides the mouse buttons and the wheel from the widgets that follow
 // (while a dialog is open); the returned function restores them.
 func (c *Context) Mute() (restore func()) {
-	pr, rp, wh, dn, rd, rl, rr := c.Pressed, c.RightPressed, c.Wheel, c.Down, c.RightDown, c.Released, c.RightReleased
+	pr, rp, mp, md, mr, wh, dn, rd, rl, rr := c.Pressed, c.RightPressed, c.MiddlePressed, c.MiddleDown, c.MiddleReleased, c.Wheel, c.Down, c.RightDown, c.Released, c.RightReleased
 	mx, my := c.MX, c.MY
 	c.MX, c.MY = -1<<20, -1<<20 // nothing is hovered
-	c.Pressed, c.RightPressed, c.Wheel, c.Down, c.RightDown, c.Released, c.RightReleased = false, false, 0, false, false, false, false
+	c.Pressed, c.RightPressed, c.MiddlePressed, c.MiddleDown, c.MiddleReleased, c.Wheel, c.Down, c.RightDown, c.Released, c.RightReleased = false, false, false, false, false, 0, false, false, false, false
 	return func() {
 		c.MX, c.MY = mx, my
-		c.Pressed, c.RightPressed, c.Wheel, c.Down, c.RightDown, c.Released, c.RightReleased = pr, rp, wh, dn, rd, rl, rr
+		c.Pressed, c.RightPressed, c.MiddlePressed, c.MiddleDown, c.MiddleReleased, c.Wheel, c.Down, c.RightDown, c.Released, c.RightReleased = pr, rp, mp, md, mr, wh, dn, rd, rl, rr
 	}
 }

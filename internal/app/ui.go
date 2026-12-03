@@ -425,7 +425,7 @@ func (s *App) vimgTools(r image.Rectangle) {
 		} else {
 			icon(rr, ic, l || rt, true, l, rt)
 			if t == toolLine {
-				tip = "Shapes: left click selects; right click chooses line, rectangle, ellipse or triangle."
+				tip = "Shapes: left click selects; middle click chooses line, rectangle, ellipse or triangle."
 			} else {
 				tip += " (left click: left button, right click: right button)"
 			}
@@ -439,12 +439,11 @@ func (s *App) vimgTools(r image.Rectangle) {
 					v.assignTool(0, t)
 				}
 			}
-			if u.RightPressed && !s.touchMode {
-				if t == toolLine {
-					v.shapeMenuOpen, v.shapeMenuPos = true, image.Pt(rr.Max.X, rr.Min.Y)
-				} else {
-					v.assignTool(1, t)
-				}
+			if t == toolLine && u.MiddlePressed && !s.touchMode {
+				v.shapeMenuOpen, v.shapeMenuPos = true, image.Pt(rr.Max.X, rr.Min.Y)
+			}
+			if t != toolLine && u.RightPressed && !s.touchMode {
+				v.assignTool(1, t)
 			}
 		}
 	}

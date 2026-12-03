@@ -56,7 +56,7 @@ func (s *App) frame() {
 	}
 	if s.dlg == nil && v.open() && v.shapeMenuOpen {
 		if !shapeWasOpen {
-			u.Pressed, u.RightPressed = false, false
+			u.Pressed, u.RightPressed, u.MiddlePressed = false, false, false
 		}
 		s.drawShapeMenu(l.Window, shapeWasOpen)
 	}

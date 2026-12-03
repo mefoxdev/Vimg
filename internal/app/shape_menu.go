@@ -27,7 +27,7 @@ func (s *App) drawShapeMenu(win image.Rectangle, wasOpen bool) {
 			v.shapeMenuOpen = false
 		}
 	}
-	if wasOpen && (u.Pressed || u.RightPressed) && !u.Hover(box) {
+	if wasOpen && (u.Pressed || u.RightPressed || u.MiddlePressed) && !u.Hover(box) {
 		v.shapeMenuOpen = false
 	}
 }
