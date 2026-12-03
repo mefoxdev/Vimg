@@ -328,6 +328,14 @@ func (s *App) drawSettings(win image.Rectangle) {
 
 var newPresets = []int{16, 32, 64, 128}
 
+// confirmButtons places the primary action on the right in every dialog.
+func confirmButtons(r image.Rectangle) (cancel, confirm image.Rectangle) {
+	half := (r.Dx() - 8) / 2
+	cancel = image.Rect(r.Min.X, r.Min.Y, r.Min.X+half, r.Max.Y)
+	confirm = image.Rect(cancel.Max.X+8, r.Min.Y, r.Max.X, r.Max.Y)
+	return
+}
+
 func (s *App) drawNew(win image.Rectangle) {
 	u, v := s.ui, &s.vimg
 	b := box(win, 360, 230)
@@ -368,8 +376,8 @@ func (s *App) drawNew(win image.Rectangle) {
 	}
 	u.Text(row(ui.LineHeight), fmt.Sprintf("1..%d per side, at most %d pixels in all.", vimg.MaxSide, vimg.MaxPixels), u.Theme.TextDim)
 	r = row(btnH + 4)
-	half := (r.Dx() - 8) / 2
-	if u.Button(image.Rect(r.Min.X, r.Min.Y, r.Min.X+half, r.Max.Y), "Create", true) {
+	cancel, confirm := confirmButtons(r)
+	if u.Button(confirm, "Create", true) {
 		w, err1 := strconv.Atoi(strings.TrimSpace(v.newW))
 		h, err2 := strconv.Atoi(strings.TrimSpace(v.newH))
 		if err1 != nil || err2 != nil {
@@ -381,7 +389,7 @@ func (s *App) drawNew(win image.Rectangle) {
 			}
 		}
 	}
-	if u.Button(image.Rect(r.Min.X+half+8, r.Min.Y, r.Max.X, r.Max.Y), "Cancel", true) {
+	if u.Button(cancel, "Cancel", true) {
 		s.closeDialog()
 	}
 	if s.escape() {
@@ -461,16 +469,16 @@ func (s *App) drawBrowser(win image.Rectangle) {
 		by += rowH + 8
 	}
 	br := image.Rect(list.Min.X, by, list.Max.X, by+rowH)
-	half := (br.Dx() - 8) / 2
 	if save {
+		cancel, confirm := confirmButtons(br)
 		label := "Save"
 		if d.confirm != "" {
 			label = "Overwrite"
 		}
-		if u.Button(image.Rect(br.Min.X, br.Min.Y, br.Min.X+half, br.Max.Y), label, strings.TrimSpace(d.name) != "") {
+		if u.Button(confirm, label, strings.TrimSpace(d.name) != "") {
 			s.commitSaveAs()
 		}
-		if u.Button(image.Rect(br.Min.X+half+8, br.Min.Y, br.Max.X, br.Max.Y), "Cancel", true) {
+		if u.Button(cancel, "Cancel", true) {
 			s.closeDialog()
 		}
 	} else if u.Button(br, "Cancel", true) {

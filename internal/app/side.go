@@ -29,7 +29,10 @@ func (s *App) vimgSide(r image.Rectangle) {
 	if u.Hover(r) && u.Wheel != 0 && !u.Shift && !ebiten.IsKeyPressed(ebiten.KeyControl) {
 		v.sideScroll -= int(u.Wheel * 40)
 	}
+	v.sideScroll = min(max(v.sideScroll, 0), v.sideScrollMax)
 	col := newVimgCol(r, v.sideScroll)
+	s.vimgInspector(col)
+	col.y += 8
 	title := func(t string) {
 		if rr, ok := col.next(18); ok {
 			u.Text(rr, t, u.Theme.TextDim)
@@ -194,6 +197,7 @@ func (s *App) vimgSide(r image.Rectangle) {
 		u.Text(image.Rect(rr.Min.X+124, rr.Min.Y, rr.Max.X, rr.Max.Y), "0..255", u.Theme.TextDim)
 	}
 	v.sideScroll = col.finish(u, v.sideScroll)
+	v.sideScrollMax = col.maxScroll()
 }
 
 // vimgPalette draws the current color, the HSV + alpha picker and the palette.

@@ -141,11 +141,11 @@ func (s *App) drawGrid(win image.Rectangle) {
 		u.Text(row(ui.LineHeight), "The grid shows from zoom 4x (Grid toggle, G).", u.Theme.TextDim)
 	}
 	r := row(btnH + 4)
-	half := (r.Dx() - 8) / 2
-	if u.Button(image.Rect(r.Min.X, r.Min.Y, r.Min.X+half, r.Max.Y), "Apply", true) {
+	cancel, confirm := confirmButtons(r)
+	if u.Button(confirm, "Apply", true) {
 		s.applyGrid()
 	}
-	if u.Button(image.Rect(r.Min.X+half+8, r.Min.Y, r.Max.X, r.Max.Y), "Cancel", true) {
+	if u.Button(cancel, "Cancel", true) {
 		s.closeDialog()
 	}
 	if s.escape() {

@@ -302,14 +302,14 @@ func (s *App) vimgAsk(r image.Rectangle) {
 		x -= 4
 		return u.Button(b, label, true)
 	}
-	if btn("Cancel", 64) {
-		s.vimgAnswer('c')
+	if btn("Save", 54) {
+		s.vimgAnswer('s')
 	}
 	if btn("Discard", 70) {
 		s.vimgAnswer('d')
 	}
-	if btn("Save", 54) {
-		s.vimgAnswer('s')
+	if btn("Cancel", 64) {
+		s.vimgAnswer('c')
 	}
 	msg := fmt.Sprintf("%s has unsaved changes. Before %s:", v.name(), v.pending.what)
 	if r.Dx() < 520 {
@@ -345,11 +345,19 @@ func (c *vimgCol) visible(r image.Rectangle) bool {
 	return r.Min.Y >= c.view.Min.Y && r.Max.Y <= c.view.Max.Y
 }
 
+func (c *vimgCol) maxScroll() int {
+	content := c.y - c.top
+	if content <= c.view.Dy() {
+		return 0
+	}
+	return content - c.view.Dy() + 8
+}
+
 // finish clamps the scroll offset and draws a thin scroll bar when the column
 // holds more than it shows. It returns the new offset.
 func (c *vimgCol) finish(u *ui.Context, scroll int) int {
 	content := c.y - c.top
-	scroll = min(max(scroll, 0), max(0, content-c.view.Dy()+8))
+	scroll = min(max(scroll, 0), c.maxScroll())
 	if content > c.view.Dy() {
 		h := max(c.view.Dy()*c.view.Dy()/content, 16)
 		y := c.view.Min.Y + (c.view.Dy()-h)*scroll/max(content-c.view.Dy()+8, 1)
@@ -364,8 +372,11 @@ func (s *App) vimgTools(r image.Rectangle) {
 	if u.Hover(r) && u.Wheel != 0 {
 		v.toolScroll -= int(u.Wheel * 40)
 	}
+	// Clamp before laying out widgets. Clamping only in finish would draw a
+	// frame beyond the end, then snap back on the next frame.
+	v.toolScroll = min(max(v.toolScroll, 0), v.toolScrollMax)
 	col := newVimgCol(r, v.toolScroll)
-	// the icon grid: 14 tools, then clear selection, crop, fill shapes, center
+	// Tool grid and document/view actions. Tool-specific options live below.
 	cols := min(max((r.Dx()-8)/(vimgIconBtn+2), 1), 20)
 	n := 0
 	cell := func() (image.Rectangle, bool) {
@@ -465,122 +476,50 @@ func (s *App) vimgTools(r image.Rectangle) {
 	if other(iconCrop, "Crop to the selection: a solid rectangle. Crops every frame and layer.", false, v.sel != nil) {
 		s.cropToSelection()
 	}
-	if other(iconFilled, "Fill shapes: on = filled rectangle/ellipse/triangle, off = outline.", v.filled, true) {
-		v.filled = !v.filled
-		v.cancelDrag()
-	}
 	if other(iconCenter, "Center the canvas.", false, true) {
 		v.centerView()
 	}
-	tRound, tPerfect, tSymm, tDither := s.brushTips()
-	b := s.brush()
-	if other(iconRound, tRound, b.Round, true) {
-		s.toggleRound()
-	}
-	if other(iconPerfect, tPerfect, b.Perfect, true) {
-		s.togglePerfect()
-	}
-	if other(iconSymm, tSymm, b.Sym != editor.SymNone, true) {
-		s.cycleSymmetry()
-	}
-	if other(iconDither, tDither, s.vimgPrefs.Dither, true) {
-		s.toggleDither()
-	}
 	col.y = col.top + ((n+cols-1)/cols)*(vimgIconBtn+2) + 4
 
-	// layer operations and view options
-	e := v.ed
-	grid := 0
-	bcols := min(max((r.Dx()-8)/70, 2), 8)
-	btn := func(label string, active, toggle bool) bool {
-		cx, cy := grid%bcols, grid/bcols
-		grid++
-		rr := image.Rect(r.Min.X+4+cx*(66+4), col.y+cy*(vimgBtnH+3), r.Min.X+4+cx*(66+4)+66, col.y+cy*(vimgBtnH+3)+vimgBtnH)
+	// Action categories stay separate from the drawing tools.
+	for i := 0; i < int(numExtraGroups); i++ {
+		g := extraGroup(i)
+		cx, cy := i%2, i/2
+		w := (r.Dx() - 16) / 2
+		rr := image.Rect(r.Min.X+6+cx*(w+4), col.y+cy*(vimgBtnH+4),
+			r.Min.X+6+cx*(w+4)+w, col.y+cy*(vimgBtnH+4)+vimgBtnH)
+		if col.visible(rr) && u.Toggle(rr, u.FitText(extraNames[i], float64(w-6)), v.extraTab == g) {
+			v.extraTab = g
+		}
+	}
+	col.y += 2*(vimgBtnH+4) + 4
+	items := s.extraActions(v.extraTab)
+	for i, a := range items {
+		cx, cy := i%2, i/2
+		rr := image.Rect(r.Min.X+4+cx*70, col.y+cy*(vimgBtnH+3),
+			r.Min.X+4+cx*70+66, col.y+cy*(vimgBtnH+3)+vimgBtnH)
 		if !col.visible(rr) {
-			return false
+			continue
 		}
-		if toggle {
-			return u.Toggle(rr, label, active)
+		hit := false
+		if a.toggle {
+			hit = u.Toggle(rr, a.label, a.enabled)
+		} else {
+			hit = u.Button(rr, a.label, a.enabled)
 		}
-		return u.Button(rr, label, true)
-	}
-	act := func(label string, fn func() error) {
-		if btn(label, false, false) {
-			v.cancelDrag()
-			s.vimgFail(fn())
+		if hit {
+			a.fn()
 		}
-	}
-	act("Flip H", func() error { return e.FlipH(v.frame, v.layer) })
-	act("Flip V", func() error { return e.FlipV(v.frame, v.layer) })
-	act("Rot R", func() error { return e.Rotate90(v.frame, v.layer, true) })
-	act("Rot L", func() error { return e.Rotate90(v.frame, v.layer, false) })
-	act("Clear", func() error { return e.Clear(v.frame, v.layer) })
-	// moving and aligning: the selection if there is one, else the layer
-	run := func(label string, fn func()) {
-		if btn(label, false, false) {
-			fn()
-		}
-	}
-	run("Center", func() { s.alignOp(editor.AlignCenter, editor.AlignCenter) })
-	run("Ctr H", func() { s.alignOp(editor.AlignCenter, editor.AlignKeep) })
-	run("Ctr V", func() { s.alignOp(editor.AlignKeep, editor.AlignCenter) })
-	run("Left", func() { s.alignOp(editor.AlignMin, editor.AlignKeep) })
-	run("Right", func() { s.alignOp(editor.AlignMax, editor.AlignKeep) })
-	run("Top", func() { s.alignOp(editor.AlignKeep, editor.AlignMin) })
-	run("Bottom", func() { s.alignOp(editor.AlignKeep, editor.AlignMax) })
-	run("< 1px", func() { s.nudge(-1, 0) })
-	run("1px >", func() { s.nudge(1, 0) })
-	run("^ 1px", func() { s.nudge(0, -1) })
-	run("v 1px", func() { s.nudge(0, 1) })
-	run("Sel all", s.selectAll)
-	run("Invert", s.invertSelection)
-	run("Autocrop", s.autocrop)
-	run("Copy", s.copySelection)
-	run("Cut", s.cutSelection)
-	run("Paste", s.pasteClip)
-	run("Dupl", s.duplicateSelection)
-	run("Resize", s.askResize)
-	run("Scale", s.askScale)
-	if btn("Brush -", false, false) {
-		s.brushSize(-1)
-	}
-	if btn(fmt.Sprintf("Size %d", s.brush().Size), false, false) {
-		s.brushSize(1 - s.brush().Size) // back to 1
-	}
-	if btn("Brush +", false, false) {
-		s.brushSize(1)
-	}
-	if btn("Sym: "+s.brush().Sym.String(), s.brush().Sym != editor.SymNone, true) {
-		s.cycleSymmetry()
-	}
-	if btn("Grid", v.grid, true) {
-		v.grid = !v.grid
-	}
-	if btn("Grid...", false, false) {
-		s.askGrid()
-	}
-	if btn("Onion", v.onion, true) {
-		v.onion = !v.onion
-	}
-	if btn("Tile", s.tileOn(), true) {
-		s.toggleTile()
-	}
-	if btn("Wrap", s.vimgPrefs.WrapDraw, true) {
-		s.toggleWrap()
-	}
-	if btn("Scroll", !s.vimgPrefs.NoInvertScroll, true) {
-		s.vimgPrefs.NoInvertScroll = !s.vimgPrefs.NoInvertScroll
-		s.saveVimgPrefs()
-	}
-	if u.Hover(r) {
-		// a hint for the scroll toggle (the last cell)
-		cx, cy := (grid-1)%bcols, (grid-1)/bcols
-		rr := image.Rect(r.Min.X+4+cx*70, col.y+cy*(vimgBtnH+3), r.Min.X+4+cx*70+66, col.y+cy*(vimgBtnH+3)+vimgBtnH)
 		if u.Hover(rr) {
-			v.tip = "Scroll: the wheel/touchpad pans by the negative scroll delta (on = inverted, the default)."
+			switch a.name {
+			case "wrap draw":
+				v.tip = "Wrap: pencil, eraser and line wrap across canvas edges."
+			case "scroll direction":
+				v.tip = "Scroll: invert the wheel/touchpad panning direction."
+			}
 		}
 	}
-	col.y += ((grid+bcols-1)/bcols)*(vimgBtnH+3) + 6
+	col.y += ((len(items)+1)/2)*(vimgBtnH+3) + 6
 	// zoom row
 	if rr, ok := col.next(vimgBtnH); ok {
 		if u.Button(image.Rect(rr.Min.X, rr.Min.Y, rr.Min.X+28, rr.Max.Y), "-", v.zoom > vimgMinZoom) {
@@ -607,6 +546,72 @@ func (s *App) vimgTools(r image.Rectangle) {
 		u.Text(rr, "Game: frame 0 only", u.Theme.TextDim)
 	}
 	v.toolScroll = col.finish(u, v.toolScroll)
+	v.toolScrollMax = col.maxScroll()
+}
+
+// vimgInspector shows both button assignments in the scrolling right panel.
+func (s *App) vimgInspector(col *vimgCol) {
+	if rr, ok := col.next(18); ok {
+		s.ui.Text(rr, "Inspector (brush)", s.ui.Theme.TextDim)
+	}
+	s.vimgToolInspector(col, "Left", s.vimg.leftTool)
+	col.y += 8
+	s.vimgToolInspector(col, "Right", s.vimg.rightTool)
+}
+
+func (s *App) vimgToolInspector(col *vimgCol, button string, tool vimgTool) {
+	u, v := s.ui, &s.vimg
+	b := s.brush()
+	opts := inspectorFor(tool, v.filled, b)
+	if rr, ok := col.next(18); ok {
+		u.Text(rr, u.FitText(button+": "+vimgToolNames[tool], float64(rr.Dx())), u.Theme.Text)
+	}
+	if opts == (toolInspector{}) {
+		if rr, ok := col.next(18); ok {
+			u.Text(rr, "No tool settings", u.Theme.TextDim)
+		}
+		return
+	}
+	toggle := func(label string, active bool, fn func()) {
+		if rr, ok := col.next(vimgBtnH); ok && u.Toggle(rr, label, active) {
+			fn()
+		}
+	}
+	if opts.size {
+		if rr, ok := col.next(vimgBtnH); ok {
+			w := rr.Dx()
+			a := image.Rect(rr.Min.X, rr.Min.Y, rr.Min.X+w/4, rr.Max.Y)
+			m := image.Rect(a.Max.X+2, rr.Min.Y, rr.Min.X+w-w/4-2, rr.Max.Y)
+			z := image.Rect(m.Max.X+2, rr.Min.Y, rr.Min.X+w, rr.Max.Y)
+			if u.Button(a, "-", b.Size > 1) {
+				s.brushSize(-1)
+			}
+			if u.Button(m, fmt.Sprintf("Brush Size %d", b.Size), true) {
+				s.brushSize(1-b.Size)
+			}
+			if u.Button(z, "+", b.Size < editor.MaxBrush) {
+				s.brushSize(1)
+			}
+		}
+	}
+	if opts.round {
+		toggle("Round brush", b.Round, s.toggleRound)
+	}
+	if opts.perfect {
+		toggle("Pixel perfect", b.Perfect, s.togglePerfect)
+	}
+	if opts.filled {
+		toggle("Fill shapes", v.filled, func() {
+			v.filled = !v.filled
+			v.cancelDrag()
+		})
+	}
+	if opts.dither {
+		toggle("Dither fill", s.vimgPrefs.Dither, s.toggleDither)
+	}
+	if opts.symmetry {
+		toggle(fmt.Sprintf("Symmetry: %s", b.Sym.String()), b.Sym != editor.SymNone, s.cycleSymmetry)
+	}
 }
 
 // ---- canvas ----

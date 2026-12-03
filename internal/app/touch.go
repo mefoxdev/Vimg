@@ -123,9 +123,9 @@ func (s *App) nav(list int, name string, p layout.Pager, page int) {
 // column moves 1:1 (a precise column: a tool is hit where the finger sees
 // it) but coasts the same way, with the same code.
 var (
-	colorScroll = input.ScrollParams{Base: 2, Accel: 2}
-	toolScroll  = input.ScrollParams{Base: 1, Accel: 0}
-	moreScroll  = colorScroll // the More strip scrolls exactly like the palette
+	colorScroll  = input.ScrollParams{Base: 2, Accel: 2}
+	toolScroll   = input.ScrollParams{Base: 1, Accel: 0}
+	actionScroll = colorScroll // action strips scroll like the palette
 )
 
 // frameDT is the length of this frame in seconds (1/60 unless the loop
@@ -213,7 +213,7 @@ func (s *App) drawTouchEditor(size image.Point) {
 	s.dragAreas = s.dragAreas[:0]
 	s.tclock += s.frameDT()
 	mixer := v.tpage == tpColor
-	tl := layout.ComputeTouch(size, s.pref, int(numVimgTools)+4, mixer)
+	tl := layout.ComputeTouch(size, s.pref, int(numVimgTools)+4, mixer, v.ttab == layout.TTInspector && v.tpage == tpNone)
 	s.tl = tl
 	canvas := tl.Canvas
 	if v.tpage != tpNone {
@@ -383,29 +383,8 @@ func (s *App) touchTools(tl layout.TouchLayout) {
 	if icon(i+1, iconCrop, false, v.sel != nil, "crop") {
 		s.cropToSelection()
 	}
-	if icon(i+2, iconFilled, v.filled, true, "fill shapes") {
-		v.filled = !v.filled
-		v.cancelDrag()
-	}
-	if icon(i+3, iconCenter, false, true, "center") {
+	if icon(i+2, iconCenter, false, true, "center") {
 		v.centerView()
-	}
-	b := s.brush()
-	tRound, tPerfect, _, tDither := s.brushTips()
-	if icon(i+4, iconRound, b.Round, true, "round brush") {
-		s.toggleRound()
-		s.Logf("%s", tRound)
-	}
-	if icon(i+5, iconPerfect, b.Perfect, true, "pixel perfect") {
-		s.togglePerfect()
-		s.Logf("%s", tPerfect)
-	}
-	if icon(i+6, iconSymm, b.Sym != editor.SymNone, true, "symmetry") {
-		s.cycleSymmetry()
-	}
-	if icon(i+7, iconDither, s.vimgPrefs.Dither, true, "dither") {
-		s.toggleDither()
-		s.Logf("%s", tDither)
 	}
 	s.scrollBar(image.Rect(tl.Tools.Max.X-3, tl.Tools.Min.Y, tl.Tools.Max.X-1, tl.Tools.Max.Y), off, content, false)
 }
@@ -414,13 +393,46 @@ func (s *App) touchTools(tl layout.TouchLayout) {
 func (s *App) touchPanel(tl layout.TouchLayout) {
 	u, v := s.ui, &s.vimg
 	u.Fill(tl.Panel, u.Theme.Panel)
-	for i, r := range layout.TabRects(tl.TabBar, int(layout.NumTTabs)) {
+	const tabW = 92
+	content := int(layout.NumTTabs) * tabW
+	if v.tabSeen != v.ttab {
+		v.tabSeen = v.ttab
+		a := int(v.ttab) * tabW
+		v.tabScr.Set(float64(layout.EnsureVisible(int(math.Round(v.tabScr.Off)), a, a+tabW, tl.TabBar.Dx())),
+			float64(max(content-tl.TabBar.Dx(), 0)))
+	}
+	off := s.scrollStep("tabs", &v.tabScr, toolScroll, tl.TabBar, true, content-tl.TabBar.Dx())
+	for i := 0; i < int(layout.NumTTabs); i++ {
 		t := layout.TTab(i)
-		if s.ttoggle("tab "+t.String(), r.Inset(1), t.String(), t == v.ttab) {
+		r := image.Rect(tl.TabBar.Min.X+i*tabW-off, tl.TabBar.Min.Y+1,
+			tl.TabBar.Min.X+(i+1)*tabW-off, tl.TabBar.Max.Y-1)
+		clip := r.Intersect(tl.TabBar)
+		if clip.Dx() < 8 {
+			continue
+		}
+		s.reg("tab "+t.String(), clip)
+		hover := u.Hover(clip)
+		label := u.FitText(t.String(), float64(tabW-8))
+		u.Emit(func(dst *ebiten.Image) {
+			d := ui.Sub(dst, clip)
+			fill := u.Theme.Button
+			if hover {
+				fill = u.Theme.ButtonHover
+			}
+			if t == v.ttab {
+				fill = color.RGBA{0x2f, 0x5f, 0x9e, 0xff}
+			}
+			ui.FillRect(d, r, fill)
+			ui.StrokeRect(d, r, u.Theme.Border)
+			u.DrawText(d, label, float64(r.Min.X)+(float64(tabW)-u.TextWidth(label))/2,
+				float64(r.Min.Y+(r.Dy()-ui.FontSize)/2-1), u.Theme.Text)
+		})
+		if hover && u.Pressed && s.tapOK("tabs") {
 			v.cancelDrag()
 			v.ttab = t
 		}
 	}
+	s.scrollBar(image.Rect(tl.TabBar.Min.X, tl.TabBar.Max.Y-2, tl.TabBar.Max.X, tl.TabBar.Max.Y), off, content, true)
 	c := tl.Content.Inset(tgap)
 	switch v.ttab {
 	case layout.TTColor:
@@ -431,8 +443,10 @@ func (s *App) touchPanel(tl layout.TouchLayout) {
 		s.touchFramesTab(c)
 	case layout.TTAnims:
 		s.touchAnimsTab(c)
-	case layout.TTMore:
-		s.touchMoreTab(c)
+	case layout.TTInspector:
+		s.touchInspectorTab(c)
+	case layout.TTEdit, layout.TTTransform, layout.TTMove, layout.TTView:
+		s.touchExtraTab(c, extraGroup(v.ttab-layout.TTEdit))
 	}
 }
 
@@ -683,73 +697,88 @@ func (s *App) touchAnimsTab(c image.Rectangle) {
 	}, func(i int) { v.selectAnim(i) })
 }
 
-// ---- more: layer operations and view options, as a paged grid of buttons ----
+// ---- document and view actions, grouped by purpose ----
 
-func (s *App) touchMoreTab(c image.Rectangle) {
+func (s *App) touchExtraTab(c image.Rectangle, group extraGroup) {
 	v := &s.vimg
-	e := v.ed
-	op := func(fn func() error) func() {
-		return func() {
-			v.cancelDrag()
-			s.vimgFail(fn())
-		}
+	items := s.extraActions(group)
+	if group == extraView {
+		items = append(items, []tAct{
+			{"zoom out", "Zoom -", v.zoom > vimgMinZoom, false, func() { s.zoomStep(1 / vimgZoomStep) }},
+			{"zoom fit", zoomLabel(v.zoom), true, false, func() { v.cycleZoom(s.tl.Canvas) }},
+			{"zoom in", "Zoom +", v.zoom < vimgMaxZoom, false, func() { s.zoomStep(vimgZoomStep) }},
+		}...)
 	}
-	items := []tAct{
-		{"flip h", "Flip H", true, false, op(func() error { return e.FlipH(v.frame, v.layer) })},
-		{"flip v", "Flip V", true, false, op(func() error { return e.FlipV(v.frame, v.layer) })},
-		{"rotate right", "Rot R", true, false, op(func() error { return e.Rotate90(v.frame, v.layer, true) })},
-		{"rotate left", "Rot L", true, false, op(func() error { return e.Rotate90(v.frame, v.layer, false) })},
-		{"clear layer", "Clear", true, false, op(func() error { return e.Clear(v.frame, v.layer) })},
-		{"center", "Center", true, false, func() { s.alignOp(editor.AlignCenter, editor.AlignCenter) }},
-		{"center h", "Ctr H", true, false, func() { s.alignOp(editor.AlignCenter, editor.AlignKeep) }},
-		{"center v", "Ctr V", true, false, func() { s.alignOp(editor.AlignKeep, editor.AlignCenter) }},
-		{"align left", "Left", true, false, func() { s.alignOp(editor.AlignMin, editor.AlignKeep) }},
-		{"align right", "Right", true, false, func() { s.alignOp(editor.AlignMax, editor.AlignKeep) }},
-		{"align top", "Top", true, false, func() { s.alignOp(editor.AlignKeep, editor.AlignMin) }},
-		{"align bottom", "Bottom", true, false, func() { s.alignOp(editor.AlignKeep, editor.AlignMax) }},
-		{"nudge left", "< 1px", true, false, func() { s.nudge(-1, 0) }},
-		{"nudge right", "1px >", true, false, func() { s.nudge(1, 0) }},
-		{"nudge up", "^ 1px", true, false, func() { s.nudge(0, -1) }},
-		{"nudge down", "v 1px", true, false, func() { s.nudge(0, 1) }},
-		{"select all", "Sel all", true, false, s.selectAll},
-		{"invert selection", "Invert", v.sel != nil, false, s.invertSelection},
-		{"autocrop", "Autocrop", true, false, s.autocrop},
-		{"copy", "Copy", v.selection() != nil, false, s.copySelection},
-		{"cut", "Cut", v.selection() != nil, false, s.cutSelection},
-		{"paste", "Paste", v.hasClip(), false, s.pasteClip},
-		{"duplicate", "Dupl", v.selection() != nil, false, s.duplicateSelection},
-		{"resize canvas", "Resize", true, false, s.askResize},
-		{"scale image", "Scale", true, false, s.askScale},
-		{"export", "Export", true, false, s.askExport},
-		{"export again", "Re-export", true, false, func() { s.exportVimgPNG() }},
-		{"brush smaller", "Brush -", s.brush().Size > 1, false, func() { s.brushSize(-1) }},
-		{"brush size", fmt.Sprintf("Size %d", s.brush().Size), true, false, func() { s.brushSize(1 - s.brush().Size) }},
-		{"brush bigger", "Brush +", s.brush().Size < editor.MaxBrush, false, func() { s.brushSize(1) }},
-		{"brush round", "Round", s.brush().Round, true, s.toggleRound},
-		{"pixel perfect", "Perfect", s.brush().Perfect, true, s.togglePerfect},
-		{"symmetry", "Sym: " + s.brush().Sym.String(), s.brush().Sym != editor.SymNone, true, s.cycleSymmetry},
-		{"dither", "Dither", s.vimgPrefs.Dither, true, s.toggleDither},
-		{"fill shapes", "Fill", v.filled, true, func() { v.filled = !v.filled; v.cancelDrag() }},
-		{"grid", "Grid", v.grid, true, func() { v.grid = !v.grid }},
-		{"grid settings", "Grid...", true, false, s.askGrid},
-		{"onion", "Onion", v.onion, true, func() { v.onion = !v.onion }},
-		{"tile view", "Tile", s.tileOn(), true, s.toggleTile},
-		{"wrap draw", "Wrap", s.vimgPrefs.WrapDraw, true, s.toggleWrap},
-		{"zoom out", "Zoom -", v.zoom > vimgMinZoom, false, func() { s.zoomStep(1 / vimgZoomStep) }},
-		{"zoom fit", zoomLabel(v.zoom), true, false, func() { v.cycleZoom(s.tl.Canvas) }},
-		{"zoom in", "Zoom +", v.zoom < vimgMaxZoom, false, func() { s.zoomStep(vimgZoomStep) }},
+	id := "actions " + extraNames[group]
+	s.touchActionStrip(c, id, &v.extraScr[group], items, 0)
+}
+
+// touchInspectorTab keeps both tool inspectors visible side by side. Each
+// scrolls independently so a narrow lower panel still has touch-sized buttons.
+func (s *App) touchInspectorTab(c image.Rectangle) {
+	v := &s.vimg
+	if c.Dy() >= 150 {
+		s.ui.Text(image.Rect(c.Min.X, c.Min.Y, c.Max.X, c.Min.Y+16),
+			"Brush settings are shared", s.ui.Theme.TextDim)
+		c.Min.Y += 16
 	}
+	parts := layout.SplitX(c, 2, tgap)
+	s.touchToolInspector(parts[0], "Left", v.leftTool, &v.inspectorScr[0])
+	s.touchToolInspector(parts[1], "Right", v.rightTool, &v.inspectorScr[1])
+}
+
+func (s *App) touchToolInspector(c image.Rectangle, button string, tool vimgTool, scroll *input.Scroller) {
+	v := &s.vimg
+	b := s.brush()
+	opts := inspectorFor(tool, v.filled, b)
+	s.ui.Text(image.Rect(c.Min.X, c.Min.Y, c.Max.X, c.Min.Y+20),
+		s.ui.FitText(button+": "+vimgToolNames[tool], float64(c.Dx())), s.ui.Theme.Text)
+	c.Min.Y += 22
+	var items []tAct
+	if opts.size {
+		items = append(items,
+			tAct{"brush smaller", "Brush -", b.Size > 1, false, func() { s.brushSize(-1) }},
+			tAct{"brush size", fmt.Sprintf("Size %d", b.Size), true, false, func() { s.brushSize(1-s.brush().Size) }},
+			tAct{"brush bigger", "Brush +", b.Size < editor.MaxBrush, false, func() { s.brushSize(1) }},)
+	}
+	if opts.round {
+		items = append(items, tAct{"brush round", "Round", b.Round, true, s.toggleRound})
+	}
+	if opts.perfect {
+		items = append(items, tAct{"pixel perfect", "Perfect", b.Perfect, true, s.togglePerfect})
+	}
+	if opts.filled {
+		items = append(items, tAct{"fill shapes", "Fill", v.filled, true, func() { v.filled = !v.filled; v.cancelDrag() }})
+	}
+	if opts.dither {
+		items = append(items, tAct{"dither", "Dither", s.vimgPrefs.Dither, true, s.toggleDither})
+	}
+	if opts.symmetry {
+		items = append(items, tAct{"symmetry", fmt.Sprintf("Sym: %s", b.Sym.String()), b.Sym != editor.SymNone, true, s.cycleSymmetry})
+	}
+	if len(items) == 0 {
+		s.ui.Text(c, "No tool settings", s.ui.Theme.TextDim)
+		return
+	}
+	s.touchActionStrip(c, "inspector "+button, scroll, items, 2)
+}
+
+// touchActionStrip draws a horizontally scrolling grid of touch-sized actions.
+func (s *App) touchActionStrip(c image.Rectangle, name string, scroll *input.Scroller, items []tAct, fixedRows int) {
 	// A strip of buttons that scrolls sideways like the palette: the same
 	// drag, acceleration and coasting. The buttons run down the rows first, so
 	// related ones stay together.
 	const bar, minH, cellW = 4, 44, 76
 	rows := min(max((c.Dy()-bar+tgap)/(minH+tgap), 1), 3)
+	if fixedRows > 0 {
+		rows = fixedRows
+	}
 	cellH := min((c.Dy()-bar-(rows-1)*tgap)/rows, 56)
 	gridH := rows*cellH + (rows-1)*tgap
 	cols := (len(items) + rows - 1) / rows
 	content := cols*(cellW+tgap) - tgap
 	zone := image.Rect(c.Min.X, c.Min.Y, c.Max.X, c.Min.Y+gridH)
-	off := s.scrollStep("more", &v.moreScr, moreScroll, zone, true, content-zone.Dx())
+	off := s.scrollStep(name, scroll, actionScroll, zone, true, content-zone.Dx())
 	u := s.ui
 	for i, a := range items {
 		x := zone.Min.X + (i/rows)*(cellW+tgap) - off
@@ -759,9 +788,9 @@ func (s *App) touchMoreTab(c image.Rectangle) {
 		y := zone.Min.Y + (i%rows)*(cellH+tgap)
 		r := image.Rect(x, y, x+cellW, y+cellH)
 		clip := r.Intersect(zone)
-		s.reg("more "+a.name, clip)
+		s.reg(name+" "+a.name, clip)
 		hover := u.Hover(clip)
-		if hover && u.Pressed && (a.enabled || a.toggle) && s.tapOK("more") {
+		if hover && u.Pressed && (a.enabled || a.toggle) && s.tapOK(name) {
 			a.fn()
 		}
 		label := u.FitText(a.label, float64(cellW-8))
@@ -825,6 +854,7 @@ func (f *formRows) next() image.Rectangle {
 }
 
 func (s *App) done(r image.Rectangle) {
+	r.Min.X = r.Min.X + r.Dx()/2
 	if s.tbtn("done", r, "Done", true) {
 		s.vimg.tpage = tpNone
 	}

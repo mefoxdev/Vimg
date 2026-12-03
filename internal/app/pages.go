@@ -4,6 +4,7 @@ import (
 	"image"
 	"os"
 
+	"github.com/mefoxdev/vimg/internal/layout"
 	"github.com/mefoxdev/vimg/internal/ui"
 )
 
@@ -67,16 +68,15 @@ func (s *App) drawAskPage(win image.Rectangle) {
 	u.Text(image.Rect(body.Min.X+pad, y, body.Max.X-pad, y+ui.LineHeight), u.FitText("Before "+v.pending.what+":", float64(body.Dx()-2*pad)), u.Theme.TextDim)
 	y += ui.LineHeight + pad
 	h := dlgBtnH()
-	for _, it := range []struct {
+	buttons := layout.SplitX(image.Rect(body.Min.X+pad, y, body.Max.X-pad, y+h), 3, 8)
+	for i, it := range []struct {
 		label  string
 		choice rune
-	}{{"Save", 's'}, {"Discard", 'd'}, {"Cancel", 'c'}} {
+	}{{"Cancel", 'c'}, {"Discard", 'd'}, {"Save", 's'}} {
 		if v.pending == nil {
 			return
 		}
-		r := image.Rect(body.Min.X+pad, y, body.Max.X-pad, y+h)
-		y += h + 10
-		if u.Button(r, it.label, true) {
+		if u.Button(buttons[i], it.label, true) {
 			s.vimgAnswer(it.choice)
 		}
 	}

@@ -240,12 +240,12 @@ func (s *App) drawRecovery(win image.Rectangle) {
 		u.FitText("Recover it, or discard the snapshot?", float64(body.Dx()-2*pad)), u.Theme.TextDim)
 	y += ui.LineHeight + 20
 	h := dlgBtnH()
-	if u.Button(image.Rect(pad, y, body.Max.X-pad, y+h), "Recover", true) {
+	discard, recover := confirmButtons(image.Rect(pad, y, body.Max.X-pad, y+h))
+	if u.Button(recover, "Recover", true) {
 		s.answerRecovery(true)
 		return
 	}
-	y += h + 10
-	if u.Button(image.Rect(pad, y, body.Max.X-pad, y+h), "Discard", true) {
+	if u.Button(discard, "Discard", true) {
 		s.answerRecovery(false)
 	}
 }

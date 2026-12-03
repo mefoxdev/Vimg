@@ -110,23 +110,23 @@ func (s *App) touchMixer(c image.Rectangle) {
 		ui.FillRect(dst, image.Rect(tr.Min.X+wd-2, rr.Min.Y+2, tr.Min.X+wd+2, rr.Max.Y-2), color.RGBA{255, 255, 255, 255})
 		ui.StrokeRect(dst, tr, u.Theme.Border)
 	})
-	// buttons: add to the palette, apply to the selected entry, remove, back
+	// Secondary actions on the left, the confirmation on the right.
 	bs := layoutRow(f.next(), 4)
-	if s.tbtn("add color", bs[0], "Add", true) {
-		s.vimgFail(v.commitPicker())
-		v.tpage = tpNone
-	}
-	if s.tbtn("apply color", bs[1], "Apply", true) {
-		s.vimgFail(v.ed.SetColor(v.color, v.picker.RGBA()))
+	if s.tbtn("back", bs[0], "Back", true) {
 		v.cancelPicker()
 		v.tpage = tpNone
 	}
-	if s.tbtn("remove color", bs[2], "Remove", len(v.ed.Doc.Palette) > 1) {
+	if s.tbtn("remove color", bs[1], "Remove", len(v.ed.Doc.Palette) > 1) {
 		s.vimgFail(v.ed.RemoveColor(v.color))
 		v.clamp()
 		v.cancelPicker()
 	}
-	if s.tbtn("back", bs[3], "Back", true) {
+	if s.tbtn("add color", bs[2], "Add", true) {
+		s.vimgFail(v.commitPicker())
+		v.tpage = tpNone
+	}
+	if s.tbtn("apply color", bs[3], "Apply", true) {
+		s.vimgFail(v.ed.SetColor(v.color, v.picker.RGBA()))
 		v.cancelPicker()
 		v.tpage = tpNone
 	}

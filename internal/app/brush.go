@@ -1,7 +1,6 @@
 package app
 
 import (
-	"fmt"
 	"image"
 	"image/color"
 
@@ -16,9 +15,9 @@ import (
 // (vimg.json): not part of the document, not in undo. A stroke takes a copy
 // when it starts.
 
-// numToolExtras is the number of cells after the tools in the tool column:
-// deselect, crop, fill shapes, center, round, pixel-perfect, symmetry, dither.
-const numToolExtras = 8
+// The touch tool column ends with deselect, crop and center. Tool settings
+// belong to the inspector in the lower panel.
+const numToolExtras = 3
 
 // brush is the current brush (always valid).
 func (s *App) brush() editor.Brush {
@@ -95,19 +94,6 @@ func (s *App) fillStyle() editor.FillStyle {
 		return editor.FillDither
 	}
 	return editor.FillSolid
-}
-
-// Tooltips of the brush buttons.
-func (s *App) brushTips() (round, perfect, symm, dither string) {
-	b := s.brush()
-	shape := "square"
-	if b.Round {
-		shape = "round"
-	}
-	return fmt.Sprintf("Brush shape: %s (size %d). Click: square / round. [ and ] change the size (pencil, eraser, line, outlines).", shape, b.Size),
-		"Pixel-perfect pencil: drops the corner pixel of L-shaped bends while drawing. Only at brush size 1.",
-		fmt.Sprintf("Symmetry: %s. Click: Off, V (vertical axis), H (horizontal axis), Both. Mirrors pencil, eraser, line and shapes across the canvas center.", b.Sym),
-		"Dither: filled rectangle and ellipse become a checkerboard of the current and the previous color (needs Fill shapes)."
 }
 
 // drawSymmetryAxes draws the mirror axes over the canvas (dst is the canvas

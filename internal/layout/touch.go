@@ -13,15 +13,19 @@ import "image"
 type TTab int
 
 const (
-	TTColor  TTab = iota // current color, palette (paged), the color mixer
-	TTLayers             // layers of the frame
-	TTFrames             // frames and playback
-	TTAnims              // animations
-	TTMore               // layer operations and view options
+	TTColor     TTab = iota // current color, palette (paged), the color mixer
+	TTLayers                // layers of the frame
+	TTFrames                // frames and playback
+	TTAnims                 // animations
+	TTInspector             // settings of both selected tools
+	TTEdit                  // selection, clipboard, clear
+	TTTransform             // flips, rotations, image size
+	TTMove                  // alignment, nudging, wrap and scroll
+	TTView                  // display options and zoom
 	NumTTabs
 )
 
-var ttabNames = [...]string{"Color", "Layers", "Frames", "Anims", "More"}
+var ttabNames = [...]string{"Color", "Layers", "Frames", "Anims", "Inspect", "Edit", "Transform", "Move", "View"}
 
 func (t TTab) String() string {
 	if t < 0 || t >= NumTTabs {
@@ -99,7 +103,7 @@ func EnsureVisible(off, a, b, view int) int {
 // ComputeTouch divides a window for touch use. pref only decides the side of
 // the panel: ForceHorizontal puts it at the right, ForceVertical at the
 // bottom, otherwise it follows the shape of the window.
-func ComputeTouch(size image.Point, pref Pref, nTools int, mixer bool) TouchLayout {
+func ComputeTouch(size image.Point, pref Pref, nTools int, mixer bool, inspector ...bool) TouchLayout {
 	win := image.Rectangle{Max: size}
 	l := TouchLayout{Window: win}
 	if size.X < MinW || size.Y < MinH {
@@ -137,6 +141,9 @@ func ComputeTouch(size image.Point, pref Pref, nTools int, mixer bool) TouchLayo
 		ph = min(ph, rest.Dy()/2)
 		if mixer {
 			ph = min(max(MixerNeed(rest.Dx()), ph), rest.Dy()*MixerMaxFrac/100)
+		} else if len(inspector) > 0 && inspector[0] {
+			// Two rows of 44 px controls per tool, plus their headings.
+			ph = min(max(ph, 210), rest.Dy()*72/100)
 		}
 		l.Panel = image.Rect(rest.Min.X, rest.Max.Y-ph, rest.Max.X, rest.Max.Y)
 		l.Canvas = image.Rect(rest.Min.X, rest.Min.Y, rest.Max.X, l.Panel.Min.Y)

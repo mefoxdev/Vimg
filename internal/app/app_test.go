@@ -1352,6 +1352,15 @@ func newUIApp(t *testing.T, size image.Point) *App {
 	return s
 }
 
+func TestConfirmButtonsPlacePrimaryActionOnRight(t *testing.T) {
+	for _, r := range []image.Rectangle{image.Rect(10, 20, 310, 72), image.Rect(0, 0, 220, 24)} {
+		cancel, confirm := confirmButtons(r)
+		if !cancel.In(r) || !confirm.In(r) || cancel.Overlaps(confirm) || cancel.Max.X >= confirm.Min.X || confirm.Max.X != r.Max.X {
+			t.Fatalf("cancel %v, confirm %v in %v", cancel, confirm, r)
+		}
+	}
+}
+
 func TestEveryLayoutDrawsEveryTab(t *testing.T) {
 	sizes := []image.Point{{360, 800}, {800, 360}, {800, 1280}, {1280, 800}, {1920, 1080}, {720, 600}, {320, 320}}
 	for _, sz := range sizes {
@@ -1500,11 +1509,10 @@ func TestTouchDrawsAndTwoFingersPanAndZoom(t *testing.T) {
 	}
 
 	// a tap on a tab of the panel switches it (the tap lands when the finger lifts)
-	tabs := layout.TabRects(s.lay.TabBar, int(layout.NumTTabs))
 	if v.ttab != layout.TTColor {
 		t.Fatalf("first tab %v", v.ttab)
 	}
-	target := tabs[2].Min.Add(tabs[2].Size().Div(2))
+	target := center(find(t, s, "tab Frames"))
 	step(tp(7, target))
 	step()
 	if v.ttab != layout.TTFrames {
@@ -1765,7 +1773,10 @@ func TestTouchStartPageAndDialogsAreFullScreenPages(t *testing.T) {
 	if s.dlg == nil {
 		t.Fatal("New page closed by itself")
 	}
-	clickUntil(t, s, 130, "Create", func() bool { return s.vimg.open() })
+	clickAt(s, image.Pt(270, 230)) // Create is the right-hand action
+	if !s.vimg.open() {
+		t.Fatal("Create did not make an image")
+	}
 	if s.dlg != nil || s.vimg.ed.Doc.W != s.vimg.ed.Doc.H {
 		t.Fatalf("create: dlg=%v", s.dlg)
 	}
@@ -1838,15 +1849,15 @@ func TestTouchQuestionIsAPage(t *testing.T) {
 	if v.pending == nil {
 		t.Fatal("the question went away by itself")
 	}
-	// Cancel is the third big button
-	clickAt(s, image.Pt(180, 270))
+	// Cancel is left, Discard is in the middle, Save is right.
+	clickAt(s, image.Pt(60, 150))
 	idleFrames(s, 1)
 	if v.pending != nil || ran {
 		t.Fatal("Cancel must drop the question without running")
 	}
 	s.vimgGuard("closing", func() { ran = true })
 	idleFrames(s, 1)
-	clickAt(s, image.Pt(180, 210)) // Discard
+	clickAt(s, image.Pt(180, 150)) // Discard
 	idleFrames(s, 1)
 	if v.pending != nil || !ran {
 		t.Fatal("Discard must run the action")

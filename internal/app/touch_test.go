@@ -61,9 +61,11 @@ func checkTargets(t *testing.T, s *App, what string) {
 		switch {
 		case strings.HasPrefix(a.name, "color "):
 			min = 8 // a swatch cut by the edge of the scrolling row; the row itself is checked below
+		case strings.HasPrefix(a.name, "tab "):
+			min = 8 // a tab clipped by the horizontally scrolling strip
 		case strings.HasPrefix(a.name, "tool "):
 			min = 8 // a cell cut by the edge of the scrolling column
-		case strings.HasPrefix(a.name, "more "):
+		case strings.HasPrefix(a.name, "actions "), strings.HasPrefix(a.name, "inspector "):
 			min = 8 // a button cut by the edge of the scrolling More strip
 		case a.name == "alpha":
 			min = 0 // a full-width slider; only its height counts
@@ -76,7 +78,7 @@ func checkTargets(t *testing.T, s *App, what string) {
 		if strings.HasPrefix(a.name, "tool ") && a.r.Dx() < layout.TouchTarget-2 {
 			t.Errorf("%s: %q is %v wide", what, a.name, a.r.Dx())
 		}
-		if strings.HasPrefix(a.name, "more ") && a.r.Dy() < 44 {
+		if (strings.HasPrefix(a.name, "actions ") || strings.HasPrefix(a.name, "inspector ")) && a.r.Dy() < 44 {
 			t.Errorf("%s: %q is %v high", what, a.name, a.r.Dy())
 		}
 		if a.r.Dx() < min || a.r.Dy() < min {
@@ -104,7 +106,7 @@ func TestTouchEveryPageFitsEverySize(t *testing.T) {
 					v.tpage, v.ttab = tpNone, tab
 					idleFrames(s, 2)
 					checkTargets(t, s, name(tab.String()))
-					if s.tl.Panel.Dy() > s.h/2+8 && s.tl.Dock == layout.DockBottom {
+					if tab != layout.TTInspector && s.tl.Panel.Dy() > s.h/2+8 && s.tl.Dock == layout.DockBottom {
 						t.Errorf("%s: the panel takes %d of %d", name(tab.String()), s.tl.Panel.Dy(), s.h)
 					}
 				}
@@ -220,7 +222,7 @@ func TestTouchPaletteIsReachableInTwoTaps(t *testing.T) {
 		s := newTouchEditor(t, sz, layout.Auto, true)
 		v := &s.vimg
 		// from drawing: another tab is open
-		v.ttab = layout.TTMore
+		v.ttab = layout.TTFrames
 		idleFrames(s, 2)
 		taps := 0
 		tap(s, center(find(t, s, "tab Color")))
@@ -613,7 +615,7 @@ func TestTouchToolColumnScrollsAndKeepsTheToolVisible(t *testing.T) {
 		if _, ok := rs["tool center"]; !ok {
 			t.Fatalf("%v: the last button is not reachable (offset %d)", sz, int(v.toolScr.Off))
 		}
-		if _, ok := rs["tool "+vimgToolNames[toolPencil]]; ok && s.tl.ToolContent(18) > col.Dy() {
+		if _, ok := rs["tool "+vimgToolNames[toolPencil]]; ok && s.tl.ToolContent(10+numToolExtras) > col.Dy() {
 			if r := rs["tool "+vimgToolNames[toolPencil]]; r.Dy() >= layout.TouchTarget-2 {
 				t.Fatalf("%v: the first tool is fully visible at the end of a scrolled column", sz)
 			}
@@ -836,7 +838,7 @@ func TestTouchPaletteScrollGainAndFling(t *testing.T) {
 }
 
 func TestTouchToolColumnCoastsAndStopsAtTheEnd(t *testing.T) {
-	s := newTouchEditor(t, image.Pt(360, 640), layout.Auto, false)
+	s := newTouchEditor(t, image.Pt(360, 480), layout.Auto, false)
 	v := &s.vimg
 	col := s.tl.Tools
 	from := image.Pt(col.Min.X+20, col.Max.Y-40)
@@ -862,7 +864,7 @@ func TestTouchToolColumnCoastsAndStopsAtTheEnd(t *testing.T) {
 }
 
 func TestTouchSelectionInViewDoesNotFightTheFling(t *testing.T) {
-	s := newTouchEditor(t, image.Pt(360, 640), layout.Auto, false)
+	s := newTouchEditor(t, image.Pt(360, 480), layout.Auto, false)
 	v := &s.vimg
 	col := s.tl.Tools
 	from := image.Pt(col.Min.X+20, col.Max.Y-40)

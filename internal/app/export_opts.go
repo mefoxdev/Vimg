@@ -287,12 +287,12 @@ func (s *App) drawExport(win image.Rectangle) {
 	}
 	y += 2*ui.LineHeight + 8
 	r = row()
-	half := (r.Dx() - 8) / 2
-	if u.Button(image.Rect(r.Min.X, r.Min.Y, r.Min.X+half, r.Max.Y), "Export", err == nil) {
+	cancel, confirm := confirmButtons(r)
+	if u.Button(confirm, "Export", err == nil) {
 		s.commitExport()
 		return
 	}
-	if u.Button(image.Rect(r.Min.X+half+8, r.Min.Y, r.Max.X, r.Max.Y), "Cancel", true) {
+	if u.Button(cancel, "Cancel", true) {
 		s.closeDialog()
 		return
 	}

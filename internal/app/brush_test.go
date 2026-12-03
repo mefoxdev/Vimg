@@ -243,65 +243,81 @@ func TestDitherFillUsesPreviousColor(t *testing.T) {
 	}
 }
 
-// The touch interface reaches every new control: the toggles in the tool
-// column and the size buttons in the More tab; cells stay 48 dp.
+// Both touch inspectors are in the lower panel, not the tool column or More tab.
 func TestTouchBrushControls(t *testing.T) {
 	s := newTouchEditor(t, image.Pt(360, 640), layout.Auto, false)
 	v := &s.vimg
 	if s.tl.ToolCell != 48 {
 		t.Fatalf("tool cells are %d", s.tl.ToolCell)
 	}
-	max := float64(s.tl.ToolContent(int(numVimgTools)+numToolExtras) - s.tl.Tools.Dy())
-	v.toolScr.Set(max, max)
+	v.ttab = layout.TTInspector
 	idleFrames(s, 2)
-	for name, check := range map[string]func() bool{
-		"tool round brush":   func() bool { return s.brush().Round },
-		"tool pixel perfect": func() bool { return s.brush().Perfect },
-		"tool symmetry":      func() bool { return s.brush().Sym == editor.SymV },
-		"tool dither":        func() bool { return s.vimgPrefs.Dither },
-	} {
-		r := find(t, s, name)
-		if r.Dy() < 44 {
-			t.Errorf("%s: cell is %d high", name, r.Dy())
-		}
-		tap(s, center(r))
-		if !check() {
-			t.Errorf("%s did not change its setting", name)
-		}
-	}
-	// More tab: size buttons
-	v.ttab = layout.TTMore
-	idleFrames(s, 2)
-	tapMore := func(name string) {
+	tapInspector := func(name string) {
 		t.Helper()
-		for off := 0; off < 4000; off += 40 {
-			v.moreScr.Set(float64(off), 4000)
+		for off := 0; off < 1000; off += 40 {
+			v.inspectorScr[0].Set(float64(off), 1000)
 			idleFrames(s, 1)
 			for _, a := range s.targets {
-				if a.name == "more "+name && a.r.Dx() >= 70 {
+				if a.name == "inspector Left "+name && a.r.Dx() >= 70 {
 					tap(s, center(a.r))
 					return
 				}
 			}
 		}
-		t.Fatalf("no reachable More button %q", name)
+		t.Fatalf("no reachable Inspector button %q", name)
 	}
-	tapMore("brush bigger")
-	tapMore("brush bigger")
+	tapInspector("brush round")
+	tapInspector("pixel perfect")
+	tapInspector("symmetry")
+	if !s.brush().Round || !s.brush().Perfect || s.brush().Sym != editor.SymV {
+		t.Fatal("pencil inspector toggles did not change their settings")
+	}
+	tapInspector("brush bigger")
+	tapInspector("brush bigger")
 	if s.brush().Size != 3 {
 		t.Fatalf("size %d after two taps on Brush +", s.brush().Size)
 	}
-	tapMore("brush smaller")
+	tapInspector("brush smaller")
 	if s.brush().Size != 2 {
 		t.Fatalf("size %d", s.brush().Size)
 	}
-	tapMore("brush size") // back to 1
+	tapInspector("brush size") // back to 1
 	if s.brush().Size != 1 {
 		t.Fatalf("size %d after reset", s.brush().Size)
 	}
-	tapMore("symmetry")
+	tapInspector("symmetry")
 	if s.brush().Sym != editor.SymH {
-		t.Fatal("symmetry in More")
+		t.Fatal("symmetry in Inspector")
+	}
+	v.assignTool(0, toolRect)
+	idleFrames(s, 2)
+	tapInspector("fill shapes")
+	tapInspector("dither")
+	if !v.filled || !s.vimgPrefs.Dither {
+		t.Fatal("filled shape inspector controls")
+	}
+	v.assignTool(0, toolPencil)
+	idleFrames(s, 2)
+	for _, a := range s.targets {
+		if a.name == "inspector Left dither" || a.name == "inspector Left fill shapes" {
+			t.Fatal("shape settings are visible for pencil")
+		}
+	}
+	// The right inspector remains open and follows the right-button tool.
+	if find(t, s, "inspector Right brush smaller").Empty() {
+		t.Fatal("right eraser inspector is missing")
+	}
+	v.assignTool(1, toolPick)
+	idleFrames(s, 2)
+	for _, a := range s.targets {
+		if a.name == "inspector Right brush smaller" {
+			t.Fatal("eraser controls remain after selecting the eyedropper")
+		}
+	}
+	v.assignTool(1, toolLine)
+	idleFrames(s, 2)
+	if find(t, s, "inspector Right brush smaller").Empty() {
+		t.Fatal("right line inspector is missing")
 	}
 	// a finger draws with the brush
 	s.setBrush(editor.Brush{Size: 3, Sym: editor.SymV})
@@ -324,5 +340,32 @@ func TestTouchBrushControls(t *testing.T) {
 	}
 	if n != 18 {
 		t.Fatalf("a touch with a 3x3 brush and symmetry drew %d pixels, want 18", n)
+	}
+}
+
+func TestInspectorSettingsFollowTool(t *testing.T) {
+	b := editor.Brush{Size: 1}
+	tests := []struct {
+		tool   vimgTool
+		filled bool
+		want   toolInspector
+	}{
+		{toolPencil, false, toolInspector{size: true, round: true, perfect: true, symmetry: true}},
+		{toolEraser, false, toolInspector{size: true, round: true, symmetry: true}},
+		{toolLine, false, toolInspector{size: true, round: true, symmetry: true}},
+		{toolRect, false, toolInspector{size: true, round: true, symmetry: true, filled: true}},
+		{toolEllipse, true, toolInspector{symmetry: true, filled: true, dither: true}},
+		{toolTriangle, true, toolInspector{symmetry: true, filled: true, dither: true}},
+		{toolFill, false, toolInspector{}},
+		{toolPick, false, toolInspector{}},
+		{toolSelRect, false, toolInspector{}},
+	}
+	for _, tt := range tests {
+		if got := inspectorFor(tt.tool, tt.filled, b); got != tt.want {
+			t.Errorf("%s filled=%v: got %+v, want %+v", vimgToolNames[tt.tool], tt.filled, got, tt.want)
+		}
+	}
+	if inspectorFor(toolPencil, false, editor.Brush{Size: 3}).perfect {
+		t.Fatal("pixel perfect is only available at size 1")
 	}
 }

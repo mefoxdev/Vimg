@@ -176,6 +176,8 @@ type vimgState struct {
 	focus           bool
 	sideScroll      int
 	toolScroll      int
+	sideScrollMax   int
+	toolScrollMax   int
 	frameScroll     int
 	animScroll      int
 	frameCounter    int
@@ -203,17 +205,21 @@ type vimgState struct {
 	pending *vimgPending // a switch waiting for Save / Discard / Cancel
 	force   bool         // set while a confirmed switch runs: do not ask again
 
-	tab layout.Tab // page of the tabbed panel (vertical and combined layouts)
+	tab      layout.Tab // page of the tabbed panel (vertical and combined layouts)
+	extraTab extraGroup // category of actions under the desktop tool grid
 
 	// touch interface (see touch.go)
-	ttab    layout.TTab // current page of the touch panel
-	tpage   tPage       // full-page form shown instead of the canvas
-	tpg     [5]int      // current page of each paged list (palette, layers, frames, anims, more)
-	tpgSeen [5]int      // the item the page was last fitted to
+	ttab    layout.TTab    // current page of the touch panel
+	tabScr  input.Scroller // horizontal scroll of the touch panel tabs
+	tabSeen layout.TTab
+	tpage   tPage  // full-page form shown instead of the canvas
+	tpg     [5]int // current page of each paged list (palette, layers, frames, anims, more)
+	tpgSeen [5]int // the item the page was last fitted to
 	// scroll offsets (pixels) of the touch tool column and palette row, and the
 	// tool / color (+1) last brought into view
 	toolScr, clrScr   input.Scroller
-	moreScr           input.Scroller
+	extraScr          [numExtraGroups]input.Scroller
+	inspectorScr      [2]input.Scroller
 	toolSeen, clrSeen int
 
 	tex    vimgTextures
@@ -771,8 +777,14 @@ func (v *vimgState) assignTool(button int, t vimgTool) {
 		}
 	}
 	if button == 0 {
+		if v.leftTool != t {
+			v.inspectorScr[0].Set(0, 0)
+		}
 		v.leftTool = t
 	} else {
+		if v.rightTool != t {
+			v.inspectorScr[1].Set(0, 0)
+		}
 		v.rightTool = t
 	}
 }
