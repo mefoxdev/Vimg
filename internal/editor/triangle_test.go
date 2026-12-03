@@ -26,3 +26,42 @@ func TestTriangleFillAndOutline(t *testing.T) {
 		t.Fatal("empty clipped triangle")
 	}
 }
+
+func TestSquareTrianglesAreSymmetric(t *testing.T) {
+	for side := 1; side <= 20; side++ {
+		ax, ay, bx, by := 3, 5, side+2, side+4
+		for _, reversed := range []bool{false, true} {
+			x0, y0, x1, y1 := ax, ay, bx, by
+			if reversed {
+				x0, y0, x1, y1 = bx, by, ax, ay
+			}
+			outline := map[[2]int]bool{}
+			filled := map[[2]int]bool{}
+			Triangle(x0, y0, x1, y1, func(x, y int) { outline[[2]int{x, y}] = true })
+			FillTriangleClip(x0, y0, x1, y1, ax, ay, bx, by, func(x, y int) {
+				filled[[2]int{x, y}] = true
+			})
+			for _, pixels := range []map[[2]int]bool{outline, filled} {
+				for p := range pixels {
+					if !pixels[[2]int{ax + bx - p[0], p[1]}] {
+						t.Fatalf("side %d reversed=%v: %v has no mirrored pixel", side, reversed, p)
+					}
+				}
+			}
+			for p := range outline {
+				if !filled[p] {
+					t.Fatalf("side %d: outline %v is missing from fill", side, p)
+				}
+			}
+			apex := [2]int{ax + (side-1)/2, ay}
+			if !outline[apex] || !outline[[2]int{ax + bx - apex[0], ay}] {
+				t.Fatalf("side %d: apex is not centered", side)
+			}
+			for x := ax; x <= bx; x++ {
+				if !outline[[2]int{x, by}] {
+					t.Fatalf("side %d: missing base pixel %d", side, x)
+				}
+			}
+		}
+	}
+}

@@ -65,14 +65,25 @@ func Rect(x0, y0, x1, y1 int, plot func(x, y int)) {
 	}
 }
 
+// triangleSides visits matching pixels of the two sloping edges. For an even
+// width the apex occupies the two central pixels, keeping both sides mirrored.
+func triangleSides(ax, ay, bx, by int, plot func(left, right, y int)) {
+	Line(ax+(bx-ax)/2, ay, ax, by, func(x, y int) {
+		plot(x, ax+bx-x, y)
+	})
+}
+
 // Triangle draws an isosceles triangle inside the box: the apex is centered
 // on the top edge and the base spans the bottom edge.
 func Triangle(x0, y0, x1, y1 int, plot func(x, y int)) {
 	ax, ay, bx, by := order(x0, y0, x1, y1)
-	mid := (ax + bx) / 2
-	Line(mid, ay, ax, by, plot)
+	triangleSides(ax, ay, bx, by, func(left, right, y int) {
+		plot(left, y)
+		if right != left {
+			plot(right, y)
+		}
+	})
 	Line(ax, by, bx, by, plot)
-	Line(bx, by, mid, ay, plot)
 }
 
 // FillTriangleClip fills the triangle, limiting work to the visible area.
@@ -90,8 +101,10 @@ func FillTriangleClip(x0, y0, x1, y1, cx0, cy0, cx1, cy1 int, plot func(x, y int
 	for i := range left {
 		left[i], right[i] = bx, ax
 	}
-	Line((ax+bx)/2, ay, ax, by, func(x, y int) { left[y-ay] = min(left[y-ay], x) })
-	Line(bx, by, (ax+bx)/2, ay, func(x, y int) { right[y-ay] = max(right[y-ay], x) })
+	triangleSides(ax, ay, bx, by, func(xl, xr, y int) {
+		left[y-ay] = min(left[y-ay], xl)
+		right[y-ay] = max(right[y-ay], xr)
+	})
 	for y := max(ay, cy0); y <= min(by, cy1); y++ {
 		for x := max(left[y-ay], cx0); x <= min(right[y-ay], cx1); x++ {
 			plot(x, y)
