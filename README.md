@@ -43,8 +43,8 @@ against a local checkout use `go work` or
 
 ## Build
 
-See [docs/BUILD.md](docs/BUILD.md): `build/linux.sh`, `build/windows.sh`,
-`build/android.sh` (the Android section lists the toolchain and
+See [docs/BUILD.md](docs/BUILD.md): `build/linux.sh`, `build/appimage.sh`,
+`build/windows.sh`, `build/android.sh` (the Android section lists the toolchain and
 environment variables; text fields use the Android on-screen keyboard).
 
 

@@ -16,12 +16,16 @@ Go 1.26 or newer. Run everything from the repository root.
 ## Desktop
 
     build/linux.sh [amd64] [arm64]     # dist/linux-<arch>/vimg + .tar.gz
+    build/appimage.sh [amd64] [arm64]  # dist/vimg-<version>-x86_64.AppImage / -aarch64.AppImage
     build/windows.sh [amd64] [arm64]   # dist/windows-<arch>/vimg.exe + .zip (needs zip)
     build/all.sh [-desktop] [-android]
 
 Builds use `CGO_ENABLED=0`, so cross-compiling needs only Go. Archives are
 reproducible (sorted, fixed owner and times; GNU tar). The version comes from
-`git describe` or `VERSION=...`.
+`git describe` or `VERSION=...`. `build/all.sh -desktop` also builds both
+AppImages. AppImages use Dopler's bundled Linux runtime and need no
+`appimagetool` or `mksquashfs`; run one with `chmod +x dist/*.AppImage` and
+`dist/vimg-<version>-x86_64.AppImage` (on x86-64).
 
 ## Android
 

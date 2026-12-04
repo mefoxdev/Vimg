@@ -16,6 +16,7 @@ done
 [ $D = 0 ] && [ $A = 0 ] && D=1 && A=1
 if [ $D = 1 ]; then
 	"$HERE/linux.sh"
+	"$HERE/appimage.sh"
 	"$HERE/windows.sh"
 fi
 if [ $A = 1 ]; then
