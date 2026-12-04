@@ -45,6 +45,7 @@ type Options struct {
 // App is the whole editor. It implements ebiten.Game.
 type App struct {
 	ui           *ui.Context
+	rotBuffer    *ebiten.Image // reusable unrotated canvas when the view is rotated
 	vimg         vimgState
 	vimgPrefs    vimgPrefs
 	vimgOut      map[string]string // .vimg -> PNG its Export PNG wrote this session

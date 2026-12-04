@@ -160,6 +160,7 @@ type vimgState struct {
 	zoom        float64
 	view        image.Rectangle // the canvas area of the last frame
 	panX, panY  float64         // canvas center relative to the view center (pixels, fractions allowed)
+	rotation    int             // view rotation in degrees, not part of the document
 	gesture     vimgGesture
 	gestButton  int // 0 left, 1 right, 2 middle (for pans)
 	drag        *vimgDrag
@@ -676,6 +677,10 @@ func (v *vimgState) pixelAt(rect image.Rectangle, p image.Point) (x, y int, ok b
 // clampedPixel maps a point to the nearest pixel of the visible part of the
 // image (a shape endpoint dragged outside stays on the edge).
 func (v *vimgState) clampedPixel(rect, view image.Rectangle, p image.Point) (x, y int, ok bool) {
+	if v.rotation != 0 {
+		// The viewport is no longer axis-aligned in the drawing plane.
+		view = rect
+	}
 	vis := rect.Intersect(view)
 	if vis.Empty() {
 		return 0, 0, false
@@ -706,6 +711,29 @@ func (v *vimgState) centerView() {
 	v.cancelDrag()
 	v.panX, v.panY = 0, 0
 	v.gesture = gestBlocked
+}
+
+// rotateView changes only the display orientation, never document pixels.
+func (v *vimgState) rotateView(degrees int) {
+	next := ((v.rotation+degrees)%360 + 360) % 360
+	if next != v.rotation {
+		v.cancelDrag()
+		v.gesture = gestBlocked
+		v.rotation = next
+	}
+}
+
+// unrotatePoint maps the pointer back into the unrotated drawing plane.
+func (v *vimgState) unrotatePoint(view image.Rectangle, p image.Point) image.Point {
+	if v.rotation == 0 {
+		return p
+	}
+	a := float64(v.rotation) * math.Pi / 180
+	sin, cos := math.Sincos(a)
+	cx := float64(view.Min.X+view.Max.X) / 2
+	cy := float64(view.Min.Y+view.Max.Y) / 2
+	dx, dy := float64(p.X)+0.5-cx, float64(p.Y)+0.5-cy
+	return image.Pt(int(math.Floor(cx+dx*cos+dy*sin)), int(math.Floor(cy-dx*sin+dy*cos)))
 }
 
 // fitScale is the exact zoom at which the image just fits the view.
@@ -823,8 +851,14 @@ func (s *App) canvasStep(view image.Rectangle, in vimgPointer, blocked bool) {
 		v.gesture = gestBlocked
 	} else {
 		if in.InView && (in.ScrollX != 0 || in.ScrollY != 0) {
-			if in.Ctrl {
-				v.zoomAt(v.zoom*math.Pow(vimgWheelZoom, in.ScrollY/vimgScrollPx), in.Pos, view)
+			if in.Ctrl && in.Shift {
+				wheel := in.ScrollY
+				if wheel == 0 {
+					wheel = in.ScrollX // some platforms report Shift+wheel horizontally
+				}
+				v.rotateView(int(math.Round(wheel / vimgScrollPx * 5)))
+			} else if in.Ctrl {
+				v.zoomAt(v.zoom*math.Pow(vimgWheelZoom, in.ScrollY/vimgScrollPx), v.unrotatePoint(view, in.Pos), view)
 			} else {
 				k := 1.0
 				if !s.vimgPrefs.NoInvertScroll {
@@ -855,6 +889,7 @@ func (s *App) canvasStep(view image.Rectangle, in vimgPointer, blocked bool) {
 			}
 		}
 	}
+	in.Pos = v.unrotatePoint(view, in.Pos)
 	rect := v.canvasRect(view)
 	if v.gesture == gestIdle && !blocked && in.InView {
 		for _, b := range []int{2, 0, 1} {

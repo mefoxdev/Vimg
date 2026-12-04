@@ -5,6 +5,7 @@ import (
 	"github.com/mefoxdev/vide-formats/vimg"
 	"image"
 	"image/color"
+	"math"
 
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/hajimehoshi/ebiten/v2/inpututil"
@@ -587,7 +588,7 @@ func (s *App) vimgToolInspector(col *vimgCol, button string, tool vimgTool) {
 				s.brushSize(-1)
 			}
 			if u.Button(m, fmt.Sprintf("Brush Size %d", b.Size), true) {
-				s.brushSize(1-b.Size)
+				s.brushSize(1 - b.Size)
 			}
 			if u.Button(z, "+", b.Size < editor.MaxBrush) {
 				s.brushSize(1)
@@ -688,7 +689,7 @@ func (s *App) vimgCanvas(c image.Rectangle) {
 		v.fitZoom(c)
 	}
 	wx, wy := u.WheelX, u.Wheel
-	if u.Shift && wx == 0 { // Shift+wheel scrolls sideways
+	if u.Shift && !ebiten.IsKeyPressed(ebiten.KeyControl) && wx == 0 { // Shift+wheel scrolls sideways
 		wx, wy = wy, 0
 	}
 	hover := u.Hover(c)
@@ -719,26 +720,17 @@ func (s *App) vimgCanvas(c image.Rectangle) {
 	}
 	z := v.zoom
 	dst := v.canvasRect(c)
-	vis := dst.Intersect(c)
 	grid := v.grid && z >= 4
 	gs, major := s.gridSize(), s.gridMajor()
 	tiled := s.tileOn()
-	bgVis := vis // where the checker and the neighbour copies are drawn
-	if tiled {
-		bgVis = c
-	}
 	tile := v.tex.checker()
-	px, py, inside := v.pixelAt(dst, image.Pt(u.MX, u.MY))
+	px, py, inside := v.pixelAt(dst, v.unrotatePoint(c, image.Pt(u.MX, u.MY)))
 	showCursor := hover && inside && v.gesture != gestPan
 	cur := v.selectedRGBA()
 	// selection outline (shifted by a move being dragged) and drag previews
-	var edges []image.Rectangle
 	off := [2]int{}
 	if dr := v.drag; dr != nil && dr.tool == toolMoveSel {
 		off = [2]int{dr.end[0] - dr.start[0], dr.end[1] - dr.start[1]}
-	}
-	if v.sel != nil {
-		edges = v.selectionEdges(v.sel, off, dst, c, 20000)
 	}
 	sym := s.brush().Sym
 	var preview [][3]int
@@ -750,8 +742,51 @@ func (s *App) vimgCanvas(c image.Rectangle) {
 		preview = regionRuns(kind, dr.start, dr.end)
 	}
 	u.EmitLogical(c, func(dstImg *ebiten.Image) {
+		target := dstImg
+		viewport := c
+		renderView, renderDst := c, dst
+		shift := image.Point{}
+		if v.rotation != 0 {
+			// Render beyond the viewport before rotating: pixels just outside
+			// its edges can rotate into view.
+			side := int(math.Ceil(math.Hypot(float64(c.Dx()), float64(c.Dy())))) + 4
+			if s.rotBuffer == nil || s.rotBuffer.Bounds().Dx() != side {
+				if s.rotBuffer != nil {
+					s.rotBuffer.Dispose()
+				}
+				s.rotBuffer = ebiten.NewImage(side, side)
+			}
+			s.rotBuffer.Clear()
+			shift = image.Pt(side/2-(c.Min.X+c.Max.X)/2, side/2-(c.Min.Y+c.Max.Y)/2)
+			renderView = s.rotBuffer.Bounds()
+			renderDst = dst.Add(shift)
+			dstImg = s.rotBuffer
+			ui.FillRect(target, viewport, color.RGBA{0x16, 0x17, 0x1c, 0xff})
+		}
+		c, dst := renderView, renderDst
+		composite := func() {
+			if v.rotation == 0 {
+				return
+			}
+			op := &ebiten.DrawImageOptions{Filter: ebiten.FilterNearest}
+			op.GeoM.Translate(-float64(viewport.Min.X+viewport.Max.X)/2-float64(shift.X),
+				-float64(viewport.Min.Y+viewport.Max.Y)/2-float64(shift.Y))
+			op.GeoM.Rotate(float64(v.rotation) * math.Pi / 180)
+			op.GeoM.Translate(float64(viewport.Min.X+viewport.Max.X)/2, float64(viewport.Min.Y+viewport.Max.Y)/2)
+			target.SubImage(viewport).(*ebiten.Image).DrawImage(dstImg, op)
+		}
+		vis := dst.Intersect(c)
+		bgVis := vis
+		if tiled {
+			bgVis = c
+		}
+		var edges []image.Rectangle
+		if v.sel != nil {
+			edges = v.selectionEdges(v.sel, off, dst, c, 20000)
+		}
 		ui.FillRect(dstImg, c, color.RGBA{0x16, 0x17, 0x1c, 0xff})
 		if vis.Empty() {
+			composite()
 			return
 		}
 		sub := dstImg.SubImage(vis).(*ebiten.Image)
@@ -826,6 +861,7 @@ func (s *App) vimgCanvas(c image.Rectangle) {
 			}
 		}
 		ui.StrokeRect(dstImg.SubImage(c).(*ebiten.Image), dst, u.Theme.Border)
+		composite()
 	})
 	status := fmt.Sprintf("%d×%d   zoom %s", d.W, d.H, zoomLabel(z))
 	if showCursor {

@@ -13,7 +13,7 @@ func TestExtraActionsAreGrouped(t *testing.T) {
 	openNew(t, s, 16, 16)
 	want := [numExtraGroups][]string{
 		{"select all", "invert selection", "copy", "cut", "paste", "duplicate", "clear layer"},
-		{"flip h", "flip v", "rotate right", "rotate left", "scale image", "resize canvas", "autocrop"},
+		{"flip h", "flip v", "rotate right", "rotate left", "view rotate left", "view rotate right", "view rotation reset", "scale image", "resize canvas", "autocrop"},
 		{"center", "center h", "center v", "align left", "align right", "align top", "align bottom",
 			"nudge left", "nudge right", "nudge up", "nudge down", "wrap draw", "scroll direction"},
 		{"grid", "grid settings", "onion", "tile view"},

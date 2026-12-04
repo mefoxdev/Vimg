@@ -1,6 +1,10 @@
 package app
 
-import "github.com/mefoxdev/vimg/internal/editor"
+import (
+	"fmt"
+
+	"github.com/mefoxdev/vimg/internal/editor"
+)
 
 // extraGroup is the page of document and view actions below the tools.
 type extraGroup int
@@ -41,6 +45,9 @@ func (s *App) extraActions(group extraGroup) []tAct {
 			{"flip v", "Flip V", true, false, op(func() error { return e.FlipV(v.frame, v.layer) })},
 			{"rotate right", "Rot R", true, false, op(func() error { return e.Rotate90(v.frame, v.layer, true) })},
 			{"rotate left", "Rot L", true, false, op(func() error { return e.Rotate90(v.frame, v.layer, false) })},
+			{"view rotate left", "-5°", true, false, func() { v.rotateView(-5) }},
+			{"view rotate right", "+5°", true, false, func() { v.rotateView(5) }},
+			{"view rotation reset", fmt.Sprintf("%d° -> 0°", v.rotation), v.rotation != 0, false, func() { v.rotateView(-v.rotation) }},
 			{"scale image", "Scale", true, false, s.askScale},
 			{"resize canvas", "Resize", true, false, s.askResize},
 			{"autocrop", "Autocrop", true, false, s.autocrop},
