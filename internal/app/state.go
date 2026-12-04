@@ -979,8 +979,8 @@ func (s *App) paintDrag(d *vimgDrag) {
 	}
 }
 
-// Ctrl grows shapes around the initial point; Shift constrains the box to a
-// square (or snaps a line to horizontal, vertical or a 45-degree diagonal).
+// Ctrl grows shapes around the initial point; Shift constrains rectangles and
+// ellipses to a square, triangles to an equilateral ratio, and lines to 45° steps.
 func shapeBounds(start, end [2]int, tool vimgTool, ctrl, shift bool) (x0, y0, x1, y1 int) {
 	dx, dy := end[0]-start[0], end[1]-start[1]
 	if shift {
@@ -994,6 +994,11 @@ func shapeBounds(start, end [2]int, tool vimgTool, ctrl, shift bool) (x0, y0, x1
 				n := max(absInt(dx), absInt(dy))
 				dx, dy = signInt(dx)*n, signInt(dy)*n
 			}
+		} else if tool == toolTriangle {
+			// A triangle's base spans the box width and its height is
+			// sqrt(3)/2 of that width. Expand to contain the dragged extent.
+			n := max(absInt(dx), int(math.Ceil(float64(absInt(dy))*2/math.Sqrt(3))))
+			dx, dy = signInt(dx)*n, signInt(dy)*int(math.Round(float64(n)*math.Sqrt(3)/2))
 		} else {
 			n := max(absInt(dx), absInt(dy))
 			dx, dy = signInt(dx)*n, signInt(dy)*n
