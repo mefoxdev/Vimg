@@ -484,6 +484,9 @@ func (s *App) SetDir(dir string) {
 // unsaved changes). It reports whether it was opened at once.
 func (s *App) OpenFile(file string) bool { return s.openFile(file) }
 
+// IssuesURL is where users report bugs; the crash toast points there.
+const IssuesURL = "github.com/mefoxdev/vimg/issues"
+
 // crashLogPath is the file the panics are written to: next to the settings (or
 // the images when there is no settings folder).
 func (s *App) crashLogPath() string {
@@ -520,7 +523,7 @@ func (s *App) reportPanic(where string, p any, stack []byte) {
 		}
 	}
 	log.Print(text)
-	s.Logf("Internal error (%v). It was logged in vimg-crash.log; please report it.", p)
+	s.Logf("Internal error (%v). It was logged in vimg-crash.log; please report it at %s", p, IssuesURL)
 	// Put the panel back in order: drop the gesture in progress, then re-clamp
 	// the selections. The repair itself must not panic again.
 	func() {

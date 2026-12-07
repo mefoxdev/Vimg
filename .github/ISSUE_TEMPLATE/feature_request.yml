@@ -1,0 +1,16 @@
+name: Feature request
+description: Something Vimg is missing
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What do you want to do?
+      description: Describe the task you are trying to get done, not only the button you want.
+    validations:
+      required: true
+  - type: textarea
+    id: how
+    attributes:
+      label: How do you do it now?
+      description: In another editor (Aseprite, LibreSprite, Pixelorama...) or as a workaround.

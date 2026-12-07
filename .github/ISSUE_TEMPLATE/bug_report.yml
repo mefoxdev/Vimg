@@ -1,0 +1,57 @@
+name: Bug report
+description: Something is broken, crashes or behaves wrong
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for testing the Vimg beta! A few details help a lot.
+  - type: input
+    id: version
+    attributes:
+      label: Vimg version
+      description: Output of `vimg -version`, or the name of the file you downloaded.
+      placeholder: v0.1.0-beta.1
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Linux
+        - Windows
+        - Android
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System details
+      description: Distro or Windows version, desktop or window manager, phone model and Android version.
+      placeholder: Linux Mint 22, i3 / Windows 11 / Pixel 8, Android 16
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, what you got instead.
+      placeholder: |
+        1. Open ...
+        2. Click ...
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: crashlog
+    attributes:
+      label: Crash log
+      description: |
+        If Vimg showed "Internal error", paste `vimg-crash.log`:
+        Linux `~/.config/vimg/vimg-crash.log`, Windows `%AppData%\vimg\vimg-crash.log`.
+      render: text
+  - type: textarea
+    id: files
+    attributes:
+      label: Screenshots or files
+      description: A screenshot, or the `.vimg` / PNG file that triggers the problem, if you can share it.
