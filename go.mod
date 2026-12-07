@@ -3,7 +3,7 @@ module github.com/mefoxdev/vimg
 go 1.26.0
 
 require (
-	github.com/hajimehoshi/ebiten/v2 v2.10.0
+	github.com/hajimehoshi/ebiten/v2 v2.10.6
 	github.com/mefoxdev/dopler-installer v0.0.0-20261128162424-cfd998116290
 	github.com/mefoxdev/vide-formats v0.1.0
 	golang.org/x/image v0.48.0
